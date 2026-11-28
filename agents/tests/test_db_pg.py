@@ -81,3 +81,24 @@ def test_trace_persist_writes_lab_trace(pg):
         assert rows == [(1, ["list_tables"], 6, None), (2, [], 6, "완료")]
     finally:
         pg.execute("DELETE FROM lab_sessions WHERE id=%s", (sid,))
+
+
+def test_sql_tools_against_real_db(pg):
+    from agents.harness.core import CONFIG
+    from agents.store import MemoryStore
+    from agents.tools.sql_tools import SqlTools
+    t = SqlTools(pg, MemoryStore(), "s", CONFIG)
+    views = t.list_tables()["views"]
+    assert len(views) == 11 and all(v["rows"] > 0 for v in views)
+    d = t.describe_table("v_orders")
+    cols = {c["name"]: c for c in d["columns"]}
+    assert set(cols["status"]["values"]) == {"completed", "cancelled"}
+    assert cols["ordered_at"]["range"][0] <= cols["ordered_at"]["range"][1]
+    assert t.search_values("v_stores", "name", "압구정")["values"] == ["압구정본점"]
+    sql = ("SELECT s.name AS store, SUM(p.amount) AS sales FROM lab.v_orders o JOIN lab.v_payments p "
+           "ON p.order_id = o.id JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' "
+           "GROUP BY s.name ORDER BY sales DESC")
+    assert t.dry_run_sql(sql)["ok"] is True
+    out = t.run_sql(sql, "점포별 매출")
+    assert out["row_count"] == 3 and out["columns"] == ["store", "sales"]
+    assert t.run_sql("SELECT name FROM lab.v_customers", "x").startswith("error:")

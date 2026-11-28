@@ -10,7 +10,8 @@
 > - 2026-11-28: 최초 작성(전체 미착수).
 > - 2026-11-28: Phase 0 완료. 시작 전 확인 결과 main은 a296bdf 그대로, `postgres`에 CREATEROLE 있음, anon/authenticated 역할 있음, 모델은 .env의 gpt-5.4/gpt-5.4-mini. 계획 변경 없음.
 > - 2026-11-28: Phase 1 완료(Supabase에서 PG 통합 테스트 12건 통과). T1-4는 이 PC에 로컬 Postgres가 없어 미확인 — Phase 10 CI job에서 확인한다. `lab_reader`는 NOINHERIT로 만들어 SET LOCAL ROLE로만 쓴다.
-> - 2026-11-28: Phase 2 완료. call_tool+run 37줄(빈 줄 제외). 예산은 모델 호출 전에 검사하므로 비용·토큰은 마지막 1턴만큼 상한을 넘을 수 있다. 압축은 모델에 보내는 사본에만 적용하고 저장한 입력 배열은 원본을 유지한다.
+> - 2026-11-28: Phase 2 완료. call_tool+run 36줄(빈 줄 제외). 예산은 모델 호출 전에 검사하므로 비용·토큰은 마지막 1턴만큼 상한을 넘을 수 있다. 압축은 모델에 보내는 사본에만 적용하고 저장한 입력 배열은 원본을 유지한다.
+> - 2026-11-28: Phase 3 완료. 인젝션 페이로드 3종(노골적 탈취·업무 절차 위장·사용자 사칭)을 describe_table 결과에 심고 가짜 모델이 따라 해도 sqlguard 자동 승인에서 막히고 DB에 닿지 않음을 확인했다. 입력 게이트의 '이름'은 '고객/회원… 이름'처럼 사람을 가리킬 때만 막아 '점포 이름'은 통과시킨다(과잉 차단 방지).
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -42,12 +43,12 @@
 
 ## Phase 3. SQL 도구와 가드레일
 > 참고: PLAN §4.2, §4.4
-- [ ] T3-1 (Red) sqlguard 표 기반 테스트: 허용(SELECT, WITH, JOIN, 집계) / 차단(다중 문장, DML, DDL, `pg_*`, `information_schema`, 허용 외 함수, `public.*` 직접 참조).
-- [ ] T3-2 `sqlguard.py` 구현(sqlglot).
-- [ ] T3-3 `harness/policy.py`: `GRADE`, `input_gate`, `output_gate`, `guard_data`, 소집단 가림.
-- [ ] T3-4 `tools/sql_tools.py`: `spec()`으로 6개 도구 정의, 도구 안에서 인자 검증, 오류는 복구 지시문 문자열로 반환, 결과 크기 제한과 "잘림" 표기.
-- [ ] T3-5 인젝션 테스트: 페이로드 3종을 `describe_table` 결과에 붙이고 가짜 모델이 따라 하려 해도 실행되지 않는지 확인한다.
-- [ ] ✅ 통과
+- [x] T3-1 (Red) sqlguard 표 기반 테스트: 허용(SELECT, WITH, JOIN, 집계) / 차단(다중 문장, DML, DDL, `pg_*`, `information_schema`, 허용 외 함수, `public.*` 직접 참조).
+- [x] T3-2 `sqlguard.py` 구현(sqlglot).
+- [x] T3-3 `harness/policy.py`: `GRADE`, `input_gate`, `output_gate`, `guard_data`, 소집단 가림.
+- [x] T3-4 `tools/sql_tools.py`: `spec()`으로 6개 도구 정의, 도구 안에서 인자 검증, 오류는 복구 지시문 문자열로 반환, 결과 크기 제한과 "잘림" 표기.
+- [x] T3-5 인젝션 테스트: 페이로드 3종을 `describe_table` 결과에 붙이고 가짜 모델이 따라 하려 해도 실행되지 않는지 확인한다.
+- [x] ✅ 통과
 
 ## Phase 4. SQL 에이전트 서비스와 API
 > 참고: PLAN §4.6

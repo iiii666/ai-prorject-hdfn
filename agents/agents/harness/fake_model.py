@@ -50,8 +50,8 @@ class FakeResponse:
         return "".join(i.text for i in self.output if i.type == "message")
 
 
-def call(name, **args):
-    return [FakeCall(name, json.dumps(args, ensure_ascii=False))]
+def call(_tool, **args):
+    return [FakeCall(_tool, json.dumps(args, ensure_ascii=False))]
 
 
 def text(t):

@@ -116,12 +116,13 @@ class Database:
             except psycopg.Error as e:
                 raise SqlError(_message(e)) from None
 
-    def run_readonly(self, sql: str, limit: int = 500, timeout_ms: int = 5000, wrap: bool = True):
+    def run_readonly(self, sql: str, limit: int = 500, timeout_ms: int = 5000, wrap: bool = True,
+                     params=None):
         body = sql.strip().rstrip(";").strip()
         text = f"SELECT * FROM ({body}) AS _lab_q LIMIT {int(limit) + 1}" if wrap else body
         t0 = time.perf_counter()
         with self._reader(timeout_ms) as c:
-            cur = c.execute(text)
+            cur = c.execute(text, params)
             cols = [d.name for d in cur.description] if cur.description else []
             rows = [[jsonable(v) for v in r] for r in cur.fetchall()] if cur.description else []
         truncated = wrap and len(rows) > limit
