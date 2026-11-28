@@ -11,6 +11,8 @@ from urllib.parse import urlparse, unquote
 import psycopg
 from psycopg_pool import ConnectionPool
 
+from . import config as _config  # noqa: F401  (루트 .env 로드)
+
 MIGRATIONS = Path(__file__).with_name("migrations")
 READER = "lab_reader"
 
@@ -108,10 +110,9 @@ class Database:
         with self.pool.connection() as c:
             try:
                 with c.transaction():
-                    c.execute("SET TRANSACTION READ ONLY")
-                    c.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
-                    c.execute(f"SET LOCAL ROLE {READER}")
-                    c.execute("SET LOCAL search_path = lab")
+                    # 한 번의 왕복으로 설정한다(원격 DB 지연을 줄인다).
+                    c.execute(f"SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = {int(timeout_ms)};"
+                              f" SET LOCAL ROLE {READER}; SET LOCAL search_path = lab")
                     yield c
             except psycopg.Error as e:
                 raise SqlError(_message(e)) from None

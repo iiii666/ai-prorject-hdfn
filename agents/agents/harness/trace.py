@@ -39,11 +39,12 @@ class Trace:
 def persist(conn, session_id, records, stop_reason=None):
     """lab_trace에 턴 기록을 남긴다(같은 세션의 이전 기록은 덮어쓴다)."""
     conn.execute("DELETE FROM lab_trace WHERE session_id=%s", (session_id,))
-    for i, t in enumerate(records):
-        conn.execute(
+    if not records:
+        return
+    with conn.cursor() as cur:
+        cur.executemany(
             "INSERT INTO lab_trace(session_id, turn, tools, input_tokens, output_tokens, cost_usd, ms,"
             " stop_reason, events) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (session_id, t["turn"], json.dumps(t["tools"]), t["input_tokens"], t["output_tokens"],
-             t["cost_usd"], t["ms"] + t.get("tool_ms", 0),
-             stop_reason if i == len(records) - 1 else None,
-             json.dumps(t["events"], ensure_ascii=False)))
+            [(session_id, t["turn"], json.dumps(t["tools"]), t["input_tokens"], t["output_tokens"],
+              t["cost_usd"], t["ms"] + t.get("tool_ms", 0), stop_reason if i == len(records) - 1 else None,
+              json.dumps(t["events"], ensure_ascii=False)) for i, t in enumerate(records)])

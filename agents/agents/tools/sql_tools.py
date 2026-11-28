@@ -104,14 +104,11 @@ class SqlTools:
     def list_tables(self):
         def build():
             base = self.db.asset_descriptions()
-            views = []
-            for v in self.db.lab_views():
-                if v not in ALLOWED_VIEWS:
-                    continue
-                n = self.db.run_readonly(f"SELECT count(*) AS n FROM lab.{v}")["rows"][0][0]
-                views.append({"name": f"lab.{v}", "description": VIEW_DOCS.get(v) or base.get(VIEW_BASE[v], ""),
-                              "rows": n})
-            return views
+            names = [v for v in self.db.lab_views() if v in ALLOWED_VIEWS]
+            union = " UNION ALL ".join(f"SELECT '{v}' AS v, count(*) AS n FROM lab.{v}" for v in names)
+            counts = dict(self.db.run_readonly(union)["rows"]) if names else {}
+            return [{"name": f"lab.{v}", "description": VIEW_DOCS.get(v) or base.get(VIEW_BASE[v], ""),
+                     "rows": counts.get(v, 0)} for v in names]
         views = self._cached("list_tables", build)
         return {"views": [{**v, "description": v["description"] + self.extra_meta.get(v["name"][4:], "")}
                           for v in views]}
@@ -191,6 +188,12 @@ class SqlTools:
             out["masked_groups"] = masked
             out["note"] += f" 고객 수 5 미만 그룹 {masked}개는 값을 가렸다(<5)."
         return out
+
+    def warm(self):
+        """서비스 시작 때 메타데이터 캐시를 채운다(첫 질문의 지연을 줄인다)."""
+        self.list_tables()
+        for v in sorted(ALLOWED_VIEWS):
+            self.describe_table(v)
 
     def ask_user(self, question, options):
         return "사용자의 답을 기다린다."  # stop_tools라 실제로는 호출되지 않는다

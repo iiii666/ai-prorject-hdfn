@@ -38,6 +38,10 @@ class FakeDb:
         if self.fail:
             raise SqlError(self.fail)
         low = sql.lower()
+        if "count(*)" in low and "union all" in low:   # list_tables 행 수
+            import re
+            return {"columns": ["v", "n"], "rows": [[v, 3] for v in re.findall(r"select '(v_\w+)'", low)],
+                    "truncated": False, "ms": 1}
         if "count(*)" in low and "group by" not in low:
             return {"columns": ["n"], "rows": [[3]], "truncated": False, "ms": 1}
         if "group by 1 order by 2 desc limit" in low:   # describe_table 대표값

@@ -13,6 +13,7 @@
 > - 2026-11-28: Phase 2 완료. call_tool+run 36줄(빈 줄 제외). 예산은 모델 호출 전에 검사하므로 비용·토큰은 마지막 1턴만큼 상한을 넘을 수 있다. 압축은 모델에 보내는 사본에만 적용하고 저장한 입력 배열은 원본을 유지한다.
 > - 2026-11-28: Phase 3 완료. 인젝션 페이로드 3종(노골적 탈취·업무 절차 위장·사용자 사칭)을 describe_table 결과에 심고 가짜 모델이 따라 해도 sqlguard 자동 승인에서 막히고 DB에 닿지 않음을 확인했다. 입력 게이트의 '이름'은 '고객/회원… 이름'처럼 사람을 가리킬 때만 막아 '점포 이름'은 통과시킨다(과잉 차단 방지).
 > - 2026-11-28: Phase 4 완료. demo 모드 대표 질문 5종(점포별 매출·월별 추이·등급별 고객 수·채널별 주문·캠페인 대상)과 모호한 질문의 객관식 되묻기. 승인 시 사용자가 고친 SQL은 sqlguard로 다시 검사하고 감사 기록에 edited로 남긴다. 한도: 동시 2건, 분당 12건(step 기준), 세션 비용 상한은 CONFIG.max_cost_usd=LAB_COST_LIMIT_USD.
+> - 2026-11-28: Phase 5 완료(1차 완료 기준). 브라우저에서 demo 질문 → 승인 → 결과 표·차트 → 답변과 서비스 미실행 안내를 확인했다. lab_browser_smoke.py는 시스템 Chrome(CHROME_BINARY)으로 통과(Supabase 기준 약 55초). 원격 DB 지연 때문에 읽기 전용 설정을 한 번의 왕복으로 묶고, list_tables 행 수를 UNION 한 번으로 세고, 시작 시 메타데이터 캐시를 백그라운드로 채운다. Phase 6 이후는 사용자 요청 시 진행.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -62,13 +63,13 @@
 
 ## Phase 5. SQL 에이전트 탭 (React)
 > 참고: PLAN §4.7, §7
-- [ ] T5-1 `src/data.ts`, `src/App.tsx`: "AI 에이전트 랩" 카테고리와 `sqlagent` 페이지.
-- [ ] T5-2 `src/lab/lab-api.ts`: 타입과 요청 함수.
-- [ ] T5-3 `src/lab/TraceView.tsx`: 턴별 도구, 정지 사유, 토큰, 비용, 시간 타임라인(평가 탭에서도 재사용).
-- [ ] T5-4 `src/lab/SqlAgent.tsx`: 세션 목록, 대화, SQL 카드(승인·거절·수정), 결과 표·차트, 객관식 되묻기, 출력 게이트 표시, 모드 배지.
-- [ ] T5-5 서비스 미실행 상태 안내 화면.
-- [ ] T5-6 `tests/lab_browser_smoke.py`(demo 모드: 질문 → 승인 → 결과 표).
-- [ ] ✅ 통과, 화면을 직접 확인
+- [x] T5-1 `src/data.ts`, `src/App.tsx`: "AI 에이전트 랩" 카테고리와 `sqlagent` 페이지.
+- [x] T5-2 `src/lab/lab-api.ts`: 타입과 요청 함수.
+- [x] T5-3 `src/lab/TraceView.tsx`: 턴별 도구, 정지 사유, 토큰, 비용, 시간 타임라인(평가 탭에서도 재사용).
+- [x] T5-4 `src/lab/SqlAgent.tsx`: 세션 목록, 대화, SQL 카드(승인·거절·수정), 결과 표·차트, 객관식 되묻기, 출력 게이트 표시, 모드 배지.
+- [x] T5-5 서비스 미실행 상태 안내 화면.
+- [x] T5-6 `tests/lab_browser_smoke.py`(demo 모드: 질문 → 승인 → 결과 표).
+- [x] ✅ 통과, 화면을 직접 확인
 
 ## Phase 6. 태스크셋과 채점기
 > 참고: PLAN §5.1~5.4

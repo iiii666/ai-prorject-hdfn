@@ -18,6 +18,16 @@ def build_app():
         log.error("DB 연결/마이그레이션 실패: %s", type(e).__name__)
         return create_app(settings=SETTINGS, db=None)
     store = PgStore(db)
+    import threading
+    from .harness.core import CONFIG
+    from .tools.sql_tools import SqlTools
+
+    def warm():
+        try:
+            SqlTools(db, store, "warmup", CONFIG).warm()
+        except Exception as e:
+            log.warning("메타데이터 캐시 준비 실패: %s", e)
+    threading.Thread(target=warm, daemon=True).start()
     sql = SqlAgentService(store=store, db=db, settings=SETTINGS)
     evals = None
     try:
