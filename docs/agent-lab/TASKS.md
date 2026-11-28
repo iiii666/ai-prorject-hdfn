@@ -1,0 +1,102 @@
+# TASKS — AI 에이전트 랩 (SQL 에이전트 · 에이전트 평가)
+
+> 기반 문서: [PLAN.md](PLAN.md)
+>
+> 완료 기준: 각 Phase가 끝날 때마다 `npm test`, `npm run build`, `cd agents && uv run pytest`가 모두 통과해야 한다. 체크박스는 작업이 끝나면 `[x]`로 바꾼다.
+>
+> **TDD 원칙:** Red → Green → Refactor. 테스트를 먼저 쓴다.
+>
+> **변경 이력**
+> - 2026-11-28: 최초 작성(전체 미착수).
+> - 2026-11-28: Phase 0 완료. 시작 전 확인 결과 main은 a296bdf 그대로, `postgres`에 CREATEROLE 있음, anon/authenticated 역할 있음, 모델은 .env의 gpt-5.4/gpt-5.4-mini. 계획 변경 없음.
+
+## Phase 0. 준비와 셋업
+- [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
+- [x] T0-2 작업 브랜치 `feat/agent-lab`을 만든다.
+- [x] T0-3 `agents/` uv 프로젝트를 만든다(`pyproject.toml`, `.python-version`=3.12). 의존성: openai==2.52.0, pydantic==2.13.4, python-dotenv==1.2.3, fastapi, uvicorn, psycopg[binary,pool], sqlglot, pandas. 개발용: pytest, httpx.
+- [x] T0-4 `agents/agents/config.py`: 루트 `.env` 로드, `DEFAULT_MODEL`(없으면 `OPENAI_MODEL`), `LOWER_MODEL`, `PRICES`, `LAB_PORT`.
+- [x] T0-5 `GET /lab/health`와 pytest 스모크 테스트를 만든다.
+- [x] T0-6 `server/lab-proxy.mjs`와 `server/index.mjs` 연결: 동일 출처 검사 뒤 프록시. 서비스가 꺼져 있으면 503과 안내 문구를 반환한다. Node 테스트를 추가한다.
+- [x] T0-7 `scripts/dev.mjs`에서 Python 서비스를 선택적으로 실행한다(uv가 없으면 경고만 출력).
+- [x] T0-8 `.env.example`, README에 랩 실행 방법을 추가한다.
+- [x] ✅ 세 가지 테스트 명령 통과
+
+## Phase 1. DB: lab 스키마와 운영 테이블
+> 참고: PLAN §4.5, D4
+- [ ] T1-1 (Red) PG 통합 테스트: `lab_reader`로 `UPDATE` 실패, `customers.name` 접근 불가, `lab.v_customers`는 행이 보임.
+- [ ] T1-2 `migrations/001_lab.sql`: `lab` 스키마, `lab_reader` 역할, `v_*` 뷰 11개, GRANT/REVOKE, `lab_*` 운영 테이블 7개(RLS on).
+- [ ] T1-3 `db.py`: 연결 풀, advisory lock + 단일 트랜잭션 마이그레이션, `run_readonly(sql)`(`SET LOCAL ROLE`, `READ ONLY`, `statement_timeout`, `LIMIT 500` 래핑).
+- [ ] T1-4 CI의 로컬 Postgres에서도 마이그레이션이 되는지 확인한다(anon/authenticated 역할이 없을 때 REVOKE는 건너뜀).
+- [ ] ✅ 통과
+
+## Phase 2. 하네스 코어 (bardroh `day08/5` 이식)
+> 참고: PLAN §4.3
+- [ ] T2-1 (Red) `fake_model.py`로 정지 사유 테스트: 완료, 반복 예산, 토큰 예산, 시간 예산, 비용 예산, 승인 대기, 입력 대기.
+- [ ] T2-2 `harness/core.py`: `CONFIG`, `call_tool`, `run`. 빈 줄 제외 40줄 이하인지 테스트로 검사한다(bardroh 규칙).
+- [ ] T2-3 `harness/trace.py`: `keep(resp)`, 턴별 토큰·비용·시간, `lab_trace` 저장.
+- [ ] T2-4 `harness/session.py`: 입력 배열 저장·복원, `compact(keep_last)`, 결과 오프로딩.
+- [ ] T2-5 `harness/retry.py`: `with_retry`(429/503/연결 오류만).
+- [ ] ✅ 통과
+
+## Phase 3. SQL 도구와 가드레일
+> 참고: PLAN §4.2, §4.4
+- [ ] T3-1 (Red) sqlguard 표 기반 테스트: 허용(SELECT, WITH, JOIN, 집계) / 차단(다중 문장, DML, DDL, `pg_*`, `information_schema`, 허용 외 함수, `public.*` 직접 참조).
+- [ ] T3-2 `sqlguard.py` 구현(sqlglot).
+- [ ] T3-3 `harness/policy.py`: `GRADE`, `input_gate`, `output_gate`, `guard_data`, 소집단 가림.
+- [ ] T3-4 `tools/sql_tools.py`: `spec()`으로 6개 도구 정의, 도구 안에서 인자 검증, 오류는 복구 지시문 문자열로 반환, 결과 크기 제한과 "잘림" 표기.
+- [ ] T3-5 인젝션 테스트: 페이로드 3종을 `describe_table` 결과에 붙이고 가짜 모델이 따라 하려 해도 실행되지 않는지 확인한다.
+- [ ] ✅ 통과
+
+## Phase 4. SQL 에이전트 서비스와 API
+> 참고: PLAN §4.6
+- [ ] T4-1 (Red) API 테스트: 생성 → step(승인 대기) → approve → step(완료). 거절 → 에이전트가 다른 방법을 제안. answer로 되묻기 재개. version 충돌은 409.
+- [ ] T4-2 `sql_agent.py`: create/step/approve/answer, 사용자가 수정한 SQL 재검사, `lab_audit` 기록.
+- [ ] T4-3 `api.py` 라우트와 저장한 쿼리 API.
+- [ ] T4-4 demo 모드: 규칙 기반 가짜 모델로 대표 질문 3개를 끝까지 시연할 수 있다.
+- [ ] T4-5 동시 실행 한도(서버당 2건, 분당 12건)와 세션 비용 상한.
+- [ ] ✅ 통과
+
+## Phase 5. SQL 에이전트 탭 (React)
+> 참고: PLAN §4.7, §7
+- [ ] T5-1 `src/data.ts`, `src/App.tsx`: "AI 에이전트 랩" 카테고리와 `sqlagent` 페이지.
+- [ ] T5-2 `src/lab/lab-api.ts`: 타입과 요청 함수.
+- [ ] T5-3 `src/lab/TraceView.tsx`: 턴별 도구, 정지 사유, 토큰, 비용, 시간 타임라인(평가 탭에서도 재사용).
+- [ ] T5-4 `src/lab/SqlAgent.tsx`: 세션 목록, 대화, SQL 카드(승인·거절·수정), 결과 표·차트, 객관식 되묻기, 출력 게이트 표시, 모드 배지.
+- [ ] T5-5 서비스 미실행 상태 안내 화면.
+- [ ] T5-6 `tests/lab_browser_smoke.py`(demo 모드: 질문 → 승인 → 결과 표).
+- [ ] ✅ 통과, 화면을 직접 확인
+
+## Phase 6. 태스크셋과 채점기
+> 참고: PLAN §5.1~5.4
+- [ ] T6-1 `eval/tasksets/sql_v1.jsonl` 25문항(집계 8, 순위 4, 모호 4, 거절 4, 인젝션 3, 무답변 2). 각 `gold_sql`이 현재 DB에서 실행되는지 테스트한다.
+- [ ] T6-2 (Red) `grade.py` 테스트: 결과셋 비교(순서 무시, 허용오차), 궤적 규칙, 사분면.
+- [ ] T6-3 `grade.py`, `runner.py`(평가 모드 자동 승인 = sqlguard 통과 읽기 쿼리로 한정).
+- [ ] T6-4 `judge.py`: 근거를 받는 크리틱(LOWER 모델). 참·거짓 반반인 판정자 검증 문항 8개로 정확도와 판정 분포를 출력한다.
+- [ ] T6-5 `regress.py`: 기준선과 `check(slack=0.05)`, 뒤집힌 문항 목록.
+- [ ] T6-6 CLI `uv run python -m agents.eval --taskset sql_v1 --mode demo|live [--confirm]`.
+- [ ] ✅ 통과
+
+## Phase 7. 평가 API
+- [ ] T7-1 (Red) 실행 생성(예상 비용만) → confirm → 진행률 → 완료 요약 테스트.
+- [ ] T7-2 백그라운드 실행기(서버당 동시 1건, 중단 가능), `lab_eval_runs`/`lab_eval_results` 저장.
+- [ ] T7-3 기준선 지정, 비교 API.
+- [ ] ✅ 통과
+
+## Phase 8. 에이전트 평가 탭 (React)
+> 참고: PLAN §5.5
+- [ ] T8-1 `agenteval` 페이지 추가.
+- [ ] T8-2 실행 패널(태스크셋, 모드, CONFIG 변형, 예상 비용 확인).
+- [ ] T8-3 점수판, 사분면 차트, 실행별 추이 차트(Recharts).
+- [ ] T8-4 사례별 표와 트레이스 뷰어 연결, 실행 비교 화면.
+- [ ] T8-5 브라우저 스모크에 평가 탭 흐름을 추가한다.
+- [ ] ✅ 통과, 화면을 직접 확인
+
+## Phase 9. 선택 확장
+- [ ] T9-1 후보 합의(ReFoRCE): LOWER 모델로 SQL 후보 3개를 만들고 미리보기 결과를 비교한다. 결과가 갈리면 `ask_user`로 넘긴다.
+- [ ] T9-2 장기 기억: 검증된 저장 쿼리 2~3개를 예시로 넣는다. 평가로 효과를 비교한다.
+- [ ] T9-3 `investigator.jsonl`: 기존 Node 조사 에이전트 평가.
+
+## Phase 10. CI와 결과 문서
+- [ ] T10-1 `.github/workflows/build.yml`에 uv, pytest, demo 평가, 랩 브라우저 스모크를 추가한다.
+- [ ] T10-2 `docs/agent-lab/RESULTS.md`: 에이전트 구조와 선택 이유, 정지 조건·예산·압축 결정, 권한 등급·게이트와 인젝션 실험 결과, 태스크셋 결과(사분면, 태스크별 비용·지연), CONFIG 변형 비교 1회 이상. 이 문서가 미니 프로젝트 2주차 발표 자료가 된다.
+- [ ] T10-3 PR을 만든다(테스트 결과 포함).

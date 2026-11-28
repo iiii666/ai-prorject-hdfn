@@ -1,0 +1,26 @@
+[project]
+name = "agent-lab"
+version = "0.1.0"
+description = "AI 에이전트 랩: SQL 에이전트와 에이전트 평가 (bardroh 하네스 코어 기반)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "openai==2.52.0",
+    "pydantic==2.13.4",
+    "python-dotenv==1.2.3",
+    "fastapi",
+    "uvicorn",
+    "psycopg[binary,pool]>=3.2",
+    "sqlglot",
+    "pandas",
+]
+
+[dependency-groups]
+dev = ["pytest", "httpx"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["pg: PostgreSQL(DATABASE_URL 또는 DB_*)가 있어야 하는 통합 테스트"]
