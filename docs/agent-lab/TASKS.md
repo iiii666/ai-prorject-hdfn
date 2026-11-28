@@ -9,6 +9,7 @@
 > **변경 이력**
 > - 2026-11-28: 최초 작성(전체 미착수).
 > - 2026-11-28: Phase 0 완료. 시작 전 확인 결과 main은 a296bdf 그대로, `postgres`에 CREATEROLE 있음, anon/authenticated 역할 있음, 모델은 .env의 gpt-5.4/gpt-5.4-mini. 계획 변경 없음.
+> - 2026-11-28: Phase 1 완료(Supabase에서 PG 통합 테스트 12건 통과). T1-4는 이 PC에 로컬 Postgres가 없어 미확인 — Phase 10 CI job에서 확인한다. `lab_reader`는 NOINHERIT로 만들어 SET LOCAL ROLE로만 쓴다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -23,11 +24,11 @@
 
 ## Phase 1. DB: lab 스키마와 운영 테이블
 > 참고: PLAN §4.5, D4
-- [ ] T1-1 (Red) PG 통합 테스트: `lab_reader`로 `UPDATE` 실패, `customers.name` 접근 불가, `lab.v_customers`는 행이 보임.
-- [ ] T1-2 `migrations/001_lab.sql`: `lab` 스키마, `lab_reader` 역할, `v_*` 뷰 11개, GRANT/REVOKE, `lab_*` 운영 테이블 7개(RLS on).
-- [ ] T1-3 `db.py`: 연결 풀, advisory lock + 단일 트랜잭션 마이그레이션, `run_readonly(sql)`(`SET LOCAL ROLE`, `READ ONLY`, `statement_timeout`, `LIMIT 500` 래핑).
+- [x] T1-1 (Red) PG 통합 테스트: `lab_reader`로 `UPDATE` 실패, `customers.name` 접근 불가, `lab.v_customers`는 행이 보임.
+- [x] T1-2 `migrations/001_lab.sql`: `lab` 스키마, `lab_reader` 역할, `v_*` 뷰 11개, GRANT/REVOKE, `lab_*` 운영 테이블 7개(RLS on).
+- [x] T1-3 `db.py`: 연결 풀, advisory lock + 단일 트랜잭션 마이그레이션, `run_readonly(sql)`(`SET LOCAL ROLE`, `READ ONLY`, `statement_timeout`, `LIMIT 500` 래핑).
 - [ ] T1-4 CI의 로컬 Postgres에서도 마이그레이션이 되는지 확인한다(anon/authenticated 역할이 없을 때 REVOKE는 건너뜀).
-- [ ] ✅ 통과
+- [x] ✅ 통과
 
 ## Phase 2. 하네스 코어 (bardroh `day08/5` 이식)
 > 참고: PLAN §4.3
