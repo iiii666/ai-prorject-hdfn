@@ -1,0 +1,77 @@
+import pytest
+
+from agents.harness.retry import with_retry, retryable
+from agents.harness.session import compact, preview
+from agents.harness.trace import Trace
+from agents.harness.session import AgentState
+from agents.harness.fake_model import FakeResponse
+
+
+def out(i, body):
+    return {"type": "function_call_output", "call_id": f"c{i}", "output": body}
+
+
+def test_compact_keeps_last_outputs():
+    msgs = [{"role": "user", "content": "q"}] + [out(i, "x" * 500) for i in range(4)]
+    small = compact(msgs, keep_last=2)
+    assert small[0] == msgs[0]
+    assert small[1]["output"].startswith("[압축됨]") and len(small[1]["output"]) < 200
+    assert small[2]["output"].startswith("[압축됨]")
+    assert small[3] == msgs[3] and small[4] == msgs[4]
+    assert msgs[1]["output"] == "x" * 500  # 원본은 바꾸지 않는다
+
+
+def test_compact_leaves_short_outputs():
+    msgs = [out(i, "짧다") for i in range(4)]
+    assert compact(msgs, keep_last=1) == msgs
+
+
+def test_preview_offloads_large_result():
+    result = {"columns": ["a"], "rows": [[i] for i in range(50)], "truncated": False}
+    p = preview("r1", result, 20)
+    assert p["result_id"] == "r1" and len(p["rows"]) == 20 and p["row_count"] == 50
+    assert "잘림" in p["note"]
+    assert "잘림" not in preview("r2", {"columns": ["a"], "rows": [[1]], "truncated": False}, 20)["note"]
+
+
+def test_trace_keeps_usage_and_cost():
+    s = AgentState.new("q")
+    t = Trace(s, {"m": (2.0, 10.0)})
+    r = FakeResponse([], (1000, 100), model="m")
+    t.keep(r, 12.0)
+    t.turn(s, r, [])
+    assert s.input_tokens == 1000 and s.output_tokens == 100
+    assert s.trace[0]["cost_usd"] == pytest.approx(0.002 + 0.001)
+    assert s.trace[0]["ms"] == 12
+
+
+class Err(Exception):
+    def __init__(self, status):
+        self.status_code = status
+
+
+def test_retry_only_retryable_errors():
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise Err(429)
+        return "ok"
+
+    assert with_retry(flaky, sleep=lambda s: None) == "ok" and len(calls) == 3
+    assert retryable(Err(503)) and not retryable(Err(400))
+    with pytest.raises(Err):
+        with_retry(lambda: (_ for _ in ()).throw(Err(400)), sleep=lambda s: None)
+
+
+def test_retry_gives_up_after_three():
+    n = []
+
+    def always():
+        n.append(1)
+        raise Err(503)
+
+    with pytest.raises(Err):
+        with_retry(always, tries=3, sleep=lambda s: None)
+    assert len(n) == 3

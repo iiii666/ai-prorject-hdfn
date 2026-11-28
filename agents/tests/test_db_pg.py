@@ -63,3 +63,21 @@ def test_explain_returns_cost_without_rows(pg):
     assert plan["total_cost"] > 0
     with pytest.raises(SqlError):
         pg.explain("SELECT nope FROM lab.v_orders")
+
+
+def test_trace_persist_writes_lab_trace(pg):
+    import uuid
+    from agents.harness.trace import persist
+    sid = str(uuid.uuid4())
+    rec = [{"turn": 1, "tools": ["list_tables"], "input_tokens": 10, "output_tokens": 2,
+            "cost_usd": 0.001, "ms": 5, "tool_ms": 1, "events": []},
+           {"turn": 2, "tools": [], "input_tokens": 12, "output_tokens": 3,
+            "cost_usd": 0.002, "ms": 6, "events": [{"tool": "run_sql", "approved": True}]}]
+    with pg.conn() as c, c.transaction():
+        c.execute("INSERT INTO lab_sessions(id, question, status) VALUES (%s, 'q', 'done')", (sid,))
+        persist(c, sid, rec, "완료")
+    try:
+        rows = pg.query("SELECT turn, tools, ms, stop_reason FROM lab_trace WHERE session_id=%s ORDER BY turn", (sid,))
+        assert rows == [(1, ["list_tables"], 6, None), (2, [], 6, "완료")]
+    finally:
+        pg.execute("DELETE FROM lab_sessions WHERE id=%s", (sid,))

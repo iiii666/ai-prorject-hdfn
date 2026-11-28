@@ -10,6 +10,7 @@
 > - 2026-11-28: 최초 작성(전체 미착수).
 > - 2026-11-28: Phase 0 완료. 시작 전 확인 결과 main은 a296bdf 그대로, `postgres`에 CREATEROLE 있음, anon/authenticated 역할 있음, 모델은 .env의 gpt-5.4/gpt-5.4-mini. 계획 변경 없음.
 > - 2026-11-28: Phase 1 완료(Supabase에서 PG 통합 테스트 12건 통과). T1-4는 이 PC에 로컬 Postgres가 없어 미확인 — Phase 10 CI job에서 확인한다. `lab_reader`는 NOINHERIT로 만들어 SET LOCAL ROLE로만 쓴다.
+> - 2026-11-28: Phase 2 완료. call_tool+run 37줄(빈 줄 제외). 예산은 모델 호출 전에 검사하므로 비용·토큰은 마지막 1턴만큼 상한을 넘을 수 있다. 압축은 모델에 보내는 사본에만 적용하고 저장한 입력 배열은 원본을 유지한다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -32,12 +33,12 @@
 
 ## Phase 2. 하네스 코어 (bardroh `day08/5` 이식)
 > 참고: PLAN §4.3
-- [ ] T2-1 (Red) `fake_model.py`로 정지 사유 테스트: 완료, 반복 예산, 토큰 예산, 시간 예산, 비용 예산, 승인 대기, 입력 대기.
-- [ ] T2-2 `harness/core.py`: `CONFIG`, `call_tool`, `run`. 빈 줄 제외 40줄 이하인지 테스트로 검사한다(bardroh 규칙).
-- [ ] T2-3 `harness/trace.py`: `keep(resp)`, 턴별 토큰·비용·시간, `lab_trace` 저장.
-- [ ] T2-4 `harness/session.py`: 입력 배열 저장·복원, `compact(keep_last)`, 결과 오프로딩.
-- [ ] T2-5 `harness/retry.py`: `with_retry`(429/503/연결 오류만).
-- [ ] ✅ 통과
+- [x] T2-1 (Red) `fake_model.py`로 정지 사유 테스트: 완료, 반복 예산, 토큰 예산, 시간 예산, 비용 예산, 승인 대기, 입력 대기.
+- [x] T2-2 `harness/core.py`: `CONFIG`, `call_tool`, `run`. 빈 줄 제외 40줄 이하인지 테스트로 검사한다(bardroh 규칙).
+- [x] T2-3 `harness/trace.py`: `keep(resp)`, 턴별 토큰·비용·시간, `lab_trace` 저장.
+- [x] T2-4 `harness/session.py`: 입력 배열 저장·복원, `compact(keep_last)`, 결과 오프로딩.
+- [x] T2-5 `harness/retry.py`: `with_retry`(429/503/연결 오류만).
+- [x] ✅ 통과
 
 ## Phase 3. SQL 도구와 가드레일
 > 참고: PLAN §4.2, §4.4

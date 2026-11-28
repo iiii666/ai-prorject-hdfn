@@ -23,4 +23,5 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
 markers = ["pg: PostgreSQL(DATABASE_URL 또는 DB_*)가 있어야 하는 통합 테스트"]
