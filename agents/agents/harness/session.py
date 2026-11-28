@@ -20,6 +20,8 @@ class AgentState:
     answer: str | None = None
     trace: list = field(default_factory=list)
     events: list = field(default_factory=list)
+    results: list = field(default_factory=list)     # run_sql 결과 id(오프로딩)
+    held: list = field(default_factory=list)        # 출력 게이트에 걸린 숫자
 
     @classmethod
     def new(cls, question, sid=None):

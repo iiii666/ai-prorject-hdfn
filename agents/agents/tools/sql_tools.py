@@ -84,6 +84,7 @@ class SqlTools:
         self.extra_meta = extra_meta or {}
         self.edited = False          # 사용자가 SQL을 고쳐 승인했는지(감사 기록용)
         self.last_result_id = None
+        self.results: list = []      # 세션 상태의 results 목록과 연결된다
 
     def impl(self):
         return {"list_tables": self.list_tables, "describe_table": self.describe_table,
@@ -184,6 +185,7 @@ class SqlTools:
         rid = self.store.save_result(self.sid, g.sql, r["columns"], rows, r["truncated"])
         self.store.audit(self.sid, g.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
         self.last_result_id = rid
+        self.results.append(rid)
         out = preview(rid, {**r, "rows": rows}, self.config["result_preview_rows"])
         if masked:
             out["masked_groups"] = masked

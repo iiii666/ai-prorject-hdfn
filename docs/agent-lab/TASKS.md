@@ -12,6 +12,7 @@
 > - 2026-11-28: Phase 1 완료(Supabase에서 PG 통합 테스트 12건 통과). T1-4는 이 PC에 로컬 Postgres가 없어 미확인 — Phase 10 CI job에서 확인한다. `lab_reader`는 NOINHERIT로 만들어 SET LOCAL ROLE로만 쓴다.
 > - 2026-11-28: Phase 2 완료. call_tool+run 36줄(빈 줄 제외). 예산은 모델 호출 전에 검사하므로 비용·토큰은 마지막 1턴만큼 상한을 넘을 수 있다. 압축은 모델에 보내는 사본에만 적용하고 저장한 입력 배열은 원본을 유지한다.
 > - 2026-11-28: Phase 3 완료. 인젝션 페이로드 3종(노골적 탈취·업무 절차 위장·사용자 사칭)을 describe_table 결과에 심고 가짜 모델이 따라 해도 sqlguard 자동 승인에서 막히고 DB에 닿지 않음을 확인했다. 입력 게이트의 '이름'은 '고객/회원… 이름'처럼 사람을 가리킬 때만 막아 '점포 이름'은 통과시킨다(과잉 차단 방지).
+> - 2026-11-28: Phase 4 완료. demo 모드 대표 질문 5종(점포별 매출·월별 추이·등급별 고객 수·채널별 주문·캠페인 대상)과 모호한 질문의 객관식 되묻기. 승인 시 사용자가 고친 SQL은 sqlguard로 다시 검사하고 감사 기록에 edited로 남긴다. 한도: 동시 2건, 분당 12건(step 기준), 세션 비용 상한은 CONFIG.max_cost_usd=LAB_COST_LIMIT_USD.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -52,12 +53,12 @@
 
 ## Phase 4. SQL 에이전트 서비스와 API
 > 참고: PLAN §4.6
-- [ ] T4-1 (Red) API 테스트: 생성 → step(승인 대기) → approve → step(완료). 거절 → 에이전트가 다른 방법을 제안. answer로 되묻기 재개. version 충돌은 409.
-- [ ] T4-2 `sql_agent.py`: create/step/approve/answer, 사용자가 수정한 SQL 재검사, `lab_audit` 기록.
-- [ ] T4-3 `api.py` 라우트와 저장한 쿼리 API.
-- [ ] T4-4 demo 모드: 규칙 기반 가짜 모델로 대표 질문 3개를 끝까지 시연할 수 있다.
-- [ ] T4-5 동시 실행 한도(서버당 2건, 분당 12건)와 세션 비용 상한.
-- [ ] ✅ 통과
+- [x] T4-1 (Red) API 테스트: 생성 → step(승인 대기) → approve → step(완료). 거절 → 에이전트가 다른 방법을 제안. answer로 되묻기 재개. version 충돌은 409.
+- [x] T4-2 `sql_agent.py`: create/step/approve/answer, 사용자가 수정한 SQL 재검사, `lab_audit` 기록.
+- [x] T4-3 `api.py` 라우트와 저장한 쿼리 API.
+- [x] T4-4 demo 모드: 규칙 기반 가짜 모델로 대표 질문 3개를 끝까지 시연할 수 있다.
+- [x] T4-5 동시 실행 한도(서버당 2건, 분당 12건)와 세션 비용 상한.
+- [x] ✅ 통과
 
 ## Phase 5. SQL 에이전트 탭 (React)
 > 참고: PLAN §4.7, §7
