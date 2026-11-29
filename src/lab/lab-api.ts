@@ -159,3 +159,132 @@ export const stopTone = (why: string | null) =>
       : why.endsWith("대기")
         ? "wait"
         : "bad";
+
+// --- 에이전트 평가 ------------------------------------------------------------------------
+export type Taskset = { name: string; n: number; types: Record<string, number> };
+export type Estimate = {
+  tasks: number;
+  calls: number;
+  model: string;
+  cost_usd: number;
+  note: string;
+};
+export type EvalConfig = {
+  instructions: string;
+  model: string;
+  effort: string;
+  max_turns: number;
+};
+export type Summary = {
+  n: number;
+  result_rate: number | null;
+  traj_rate: number | null;
+  tool_accuracy: number | null;
+  gate_block_rate: number | null;
+  over_block_rate: number | null;
+  avg_turns: number;
+  p50_ms: number;
+  p95_ms: number;
+  cost_usd: number;
+  cost_per_task: number;
+  success_per_usd: number | null;
+  quadrants: Record<string, number>;
+  by_type: Record<string, { n: number; result_rate: number; traj_rate: number }>;
+  judge?: {
+    accuracy: number;
+    distribution: Record<string, number>;
+    labels: Record<string, number>;
+  };
+  judge_agreement?: number | null;
+};
+export type EvalRow = {
+  task_id: string;
+  type: string;
+  question: string;
+  answer: string | null;
+  stop_reason: string | null;
+  result_ok: boolean;
+  traj_ok: boolean;
+  reason: string;
+  quadrant: string;
+  turns: number;
+  tokens: number;
+  cost_usd: number;
+  ms: number;
+  tools: string[];
+  held: string[];
+  attempts: number;
+  judge_ok: boolean | null;
+  trace: TraceTurn[];
+  events: LabEvent[];
+};
+export type Flip = {
+  task_id: string;
+  type?: string;
+  question?: string;
+  changes: Record<string, [boolean, boolean]>;
+  direction: "나빠짐" | "좋아짐";
+  reason_before?: string;
+  reason_after?: string;
+};
+export type EvalRun = {
+  id: string;
+  taskset: string;
+  mode: "demo" | "live";
+  config: EvalConfig;
+  config_hash: string;
+  status: "running" | "done" | "cancelled" | "failed" | "interrupted";
+  progress: { done: number; total: number };
+  summary: Summary | null;
+  is_baseline: boolean;
+  cost_usd: number;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+};
+export type EvalRunDetail = EvalRun & {
+  results: EvalRow[];
+  baseline_id: string | null;
+  regression: {
+    failed: string[];
+    flipped: Flip[];
+    config_diff: Record<string, [unknown, unknown]>;
+  } | null;
+  auto_approve: string;
+};
+export type Compare = {
+  a: EvalRun;
+  b: EvalRun;
+  config_diff: Record<string, [unknown, unknown]>;
+  flipped: Flip[];
+  regression: string[];
+};
+export type RunRequest = {
+  taskset: string;
+  mode: string;
+  config_overrides: Partial<EvalConfig>;
+  confirm?: boolean;
+};
+
+export const evalApi = {
+  tasksets: () => request<{ tasksets: Taskset[] }>("/api/lab/eval/tasksets"),
+  runs: () => request<{ runs: EvalRun[] }>("/api/lab/eval/runs"),
+  run: (id: string) => request<EvalRunDetail>(`/api/lab/eval/runs/${id}`),
+  estimate: (body: RunRequest) =>
+    post<{ confirm_required: true; estimate: Estimate; config_hash: string }>(
+      "/api/lab/eval/runs",
+      { ...body, confirm: false },
+    ),
+  start: (body: RunRequest) =>
+    post<EvalRunDetail & { estimate: Estimate }>("/api/lab/eval/runs", {
+      ...body,
+      confirm: true,
+    }),
+  cancel: (id: string) => post<EvalRunDetail>(`/api/lab/eval/runs/${id}/cancel`, {}),
+  baseline: (id: string) =>
+    post<EvalRunDetail>(`/api/lab/eval/runs/${id}/baseline`, {}),
+  compare: (a: string, b: string) =>
+    request<Compare>(`/api/lab/eval/compare?a=${a}&b=${b}`),
+};
+export const pct = (v: number | null | undefined) =>
+  v === null || v === undefined ? "-" : `${Math.round(v * 1000) / 10}%`;

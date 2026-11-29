@@ -34,6 +34,33 @@ with sync_playwright() as p:
     expect(answer.locator('.lab-held')).to_have_count(0)
     expect(page.get_by_label('턴별 트레이스').locator('li')).to_have_count(5)
     page.screenshot(path=str(work / 'lab-sql-agent.png'), full_page=True)
+
+    # 에이전트 평가 탭(demo): 예상 비용 확인 → 평가 실행 → 점수판·사례별 결과
+    page.goto(base + '/#agenteval')
+    expect(page.get_by_role('heading', name='에이전트 평가', exact=True)).to_be_visible(timeout=30000)
+    page.get_by_role('combobox', name='평가 모드', exact=True).select_option('demo')
+    page.get_by_role('button', name='예상 비용 확인', exact=True).click()
+    expect(page.get_by_text('예상 호출 125회', exact=False)).to_be_visible(timeout=30000)
+    page.get_by_role('button', name='평가 실행', exact=True).click()
+    # 이전 실행이 먼저 보일 수 있으므로 새 실행의 진행률이 나타났다 사라지는 것을 기다린다.
+    head = page.locator('.lab-run-head h3')
+    expect(head).to_contain_text('진행 중', timeout=30000)
+    new_hash = head.inner_text().split('·')[0].replace('실행', '').strip()
+    expect(page.get_by_label('평가 진행률')).to_be_visible(timeout=30000)
+    expect(head).to_contain_text('완료 · 25/25', timeout=300000)
+    expect(head).to_contain_text(new_hash)
+    page.wait_for_timeout(1500)
+    expect(head).to_contain_text('완료 · 25/25')   # 늦은 응답이 다른 실행으로 바꾸지 않았다
+    board = page.get_by_role('region', name='점수판')
+    expect(board).to_contain_text('25문항', timeout=300000)
+    expect(board).to_contain_text('결과 성공률')
+    expect(board).to_contain_text('판정자 정확도')
+    cases = page.get_by_role('table', name='사례별 결과 표')
+    expect(cases.locator('tbody tr')).to_have_count(25)
+    cases.locator('tbody tr').first.click()
+    expect(page.get_by_label('턴별 트레이스').first).to_be_visible()
+    expect(page.get_by_role('region', name='사분면')).to_be_visible()
+    page.screenshot(path=str(work / 'lab-agent-eval.png'), full_page=True)
     assert not errors, errors
     browser.close()
 print('lab browser smoke ok')
