@@ -41,6 +41,17 @@ def test_output_gate_flags_numbers_not_in_evidence():
     assert output_gate("상위 3개 점포", seen, question="상위 3개 점포는?") == []
 
 
+def test_output_gate_ignores_dates_in_criteria_line():
+    # 2026-11-29 실제 AI 평가 agg-004: '지난달(2026-10-01~2026-10-31)'의 31이 보류됐다(오탐).
+    seen = numbers_in('{"rows": [["판교점", 894344000]], "max": "2026-11-13"}')
+    assert output_gate("기준: 지난달(2026-10-01~2026-10-31). 판교점 894344000원", seen) == []
+    assert output_gate("기간 2026.10.01~2026.10.31, 2026/10/31", seen) == []
+    # 날짜가 아닌 숫자는 그대로 검사한다
+    assert output_gate("2026-10-31 기준 판교점 894344000원, 성장률 37%", seen) == ["37"]
+    # 달·일 범위를 벗어나면 날짜가 아니므로 검사한다(13은 근거의 2026-11-13에 있음)
+    assert output_gate("2026-13-45 판교점", seen) == ["45"]
+
+
 def test_mask_small_groups():
     cols = ["grade", "customer_count", "sales"]
     rows = [["VIP", 3, 100], ["골드", 120, 200], ["실버", 0, 0]]

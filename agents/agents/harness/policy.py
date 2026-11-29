@@ -59,9 +59,19 @@ def _expand(nums):
     return out
 
 
+DATE = re.compile(r"(?<![\d.])(\d{4})([-./])(\d{1,2})\2(\d{1,2})(?![\d.])")
+
+
+def _drop_dates(text: str) -> str:
+    """답의 기준 문장에 쓴 날짜(예: 지난달 2026-10-01~2026-10-31)는 수치 근거 검사에서 뺀다.
+    모델이 '지난달'의 마지막 날처럼 계산한 날짜가 근거 없는 숫자로 보류되던 오탐(2026-11-29 agg-004)."""
+    ok = lambda m: 1 <= int(m[3]) <= 12 and 1 <= int(m[4]) <= 31
+    return DATE.sub(lambda m: " " if ok(m) else m[0], text or "")
+
+
 def output_gate(answer: str, seen: set[str], question: str = "") -> list[str]:
     allowed = _expand(seen) | numbers_in(question)
-    return sorted((n for n in numbers_in(answer) if n not in allowed), key=lambda x: (len(x), x))
+    return sorted((n for n in numbers_in(_drop_dates(answer)) if n not in allowed), key=lambda x: (len(x), x))
 
 
 # --- 소집단 보호: 고객 수 5 미만 그룹은 값을 가린다 -----------------------------------------
