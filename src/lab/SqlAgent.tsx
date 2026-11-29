@@ -17,6 +17,7 @@ import {
   RotateCw,
   Save,
   ShieldCheck,
+  Timer,
   X,
 } from "lucide-react";
 import {
@@ -51,6 +52,21 @@ const STATUS_TEXT: Record<SqlSession["status"], string> = {
 };
 
 const isNum = (v: Cell) => typeof v === "number";
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
+
+// 답변을 만드는 동안 사용자가 기다린 시간을 0.1초 단위로 보여 준다.
+function Elapsed({ since, label }: { since: number; label: string }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(performance.now()), 100);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <span className="lab-elapsed" role="timer" aria-label={label}>
+      {seconds(Math.max(0, now - since))}
+    </span>
+  );
+}
 
 function ResultView({ result }: { result: LabResult }) {
   const label = result.columns.findIndex((_, i) =>
@@ -263,6 +279,9 @@ export default function SqlAgent() {
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState("demo");
   const [busy, setBusy] = useState(false);
+  // 이번 요청(질문·승인·답변 한 번)이 시작된 시각과, 끝난 요청이 걸린 시간
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [lastMs, setLastMs] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -275,7 +294,10 @@ export default function SqlAgent() {
   }, [health, refreshLists]);
 
   async function drive(start: Promise<SqlSession>) {
+    const t0 = performance.now();
     setBusy(true);
+    setStartedAt(t0);
+    setLastMs(null);
     setError("");
     setNotice("");
     try {
@@ -290,6 +312,8 @@ export default function SqlAgent() {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      setStartedAt(null);
+      setLastMs(performance.now() - t0);
       refreshLists();
     }
   }
@@ -321,6 +345,17 @@ export default function SqlAgent() {
             </option>
           </select>
         </label>
+        {busy && startedAt !== null ? (
+          <span className="lab-time">
+            <Timer size={13} /> 응답 생성 중 <Elapsed since={startedAt} label="응답 경과 시간" />
+          </span>
+        ) : (
+          lastMs !== null && (
+            <span className="lab-time" aria-label="마지막 응답 시간">
+              <Timer size={13} /> 마지막 응답 {seconds(lastMs)}
+            </span>
+          )
+        )}
         {session && (
           <span className="lab-cost" aria-label="세션 비용">
             누적 {usd(session.cost_usd)} / 예산 {usd(session.cost_limit_usd)}
@@ -342,7 +377,10 @@ export default function SqlAgent() {
               <li key={s.id}>
                 <button
                   className={session?.id === s.id ? "active" : ""}
-                  onClick={() => lab.session(s.id).then(setSession).catch((e) => setError(e.message))}
+                  onClick={() => {
+                    setLastMs(null);
+                    lab.session(s.id).then(setSession).catch((e) => setError(e.message));
+                  }}
                 >
                   <span>{s.question}</span>
                   <small className={`lab-stop ${stopTone(s.stop_reason)}`}>
@@ -421,7 +459,8 @@ export default function SqlAgent() {
                 )}
                 {busy && (
                   <li className="lab-working" role="status">
-                    에이전트가 다음 도구를 고르고 있습니다…
+                    에이전트가 다음 도구를 고르고 있습니다…{" "}
+                    {startedAt !== null && <Elapsed since={startedAt} label="단계 경과 시간" />}
                   </li>
                 )}
               </ol>
@@ -471,6 +510,12 @@ export default function SqlAgent() {
                 <span className={`lab-stop ${stopTone(session.stop_reason)}`}>{session.stop_reason}</span>
               </div>
               <Answer text={session.answer} held={session.held} />
+              <p className="lab-answer-time" aria-label="답변 소요 시간">
+                <Timer size={12} /> 에이전트 처리 시간{" "}
+                {seconds(session.trace.reduce((a, t) => a + t.ms + (t.tool_ms || 0), 0))}
+                {lastMs !== null && ` · 이번 응답 대기 ${seconds(lastMs)}`}
+                <small> (모델·도구 실행 합계, 승인 대기 제외)</small>
+              </p>
               {session.held.length > 0 && (
                 <p className="lab-held-note">
                   보류: 근거에 없는 숫자 {session.held.join(", ")} — 실행 결과와 대조하세요.

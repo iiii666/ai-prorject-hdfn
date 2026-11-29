@@ -1,6 +1,6 @@
 # AI 에이전트 랩 브라우저 스모크(demo 모드): 질문 → 승인 → 결과 표.
 # 실행 전 npm start(또는 npm run dev)와 에이전트 서비스(:3002)가 떠 있어야 한다.
-import os, uuid
+import os, re, uuid
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -20,6 +20,10 @@ with sync_playwright() as p:
     page.get_by_role('combobox', name='실행 모드', exact=True).select_option('demo')
     expect(page.get_by_text('샘플 시연 · 규칙 기반', exact=True)).to_be_visible()
     page.get_by_role('textbox', name='SQL 질문', exact=True).fill(f'점포별 매출 합계를 알려줘 #{token}')
+    # 응답 경과 시간 타이머가 생성 중에 한 번이라도 보였는지 기록한다(빨리 끝나도 놓치지 않게).
+    page.evaluate('''() => { window.__sawTimer = false;
+      new MutationObserver(() => { if (document.querySelector('[role=timer]')) window.__sawTimer = true; })
+        .observe(document.body, { childList: true, subtree: true }); }''')
     page.get_by_role('button', name='질문 실행', exact=True).click()
     card = page.get_by_role('region', name='SQL 승인')
     expect(card).to_be_visible(timeout=120000)
@@ -32,6 +36,9 @@ with sync_playwright() as p:
     answer = page.get_by_role('region', name='답변')
     expect(answer).to_contain_text('완료 주문 매출 합계', timeout=120000)
     expect(answer.locator('.lab-held')).to_have_count(0)
+    assert page.evaluate('window.__sawTimer'), '응답 생성 중 경과 시간 타이머가 보이지 않았다'
+    expect(page.get_by_label('마지막 응답 시간')).to_have_text(re.compile(r'마지막 응답 \d+\.\d초'))
+    expect(answer.get_by_label('답변 소요 시간')).to_contain_text(re.compile(r'에이전트 처리 시간 \d+\.\d초'))
     expect(page.get_by_label('턴별 트레이스').locator('li')).to_have_count(5)
     page.screenshot(path=str(work / 'lab-sql-agent.png'), full_page=True)
 
