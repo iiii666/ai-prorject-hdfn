@@ -18,6 +18,13 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
+               "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
+               "trace", "events")
+RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
+            "cost_usd", "error", "started_at", "finished_at")
+
+
 class MemoryStore:
     def __init__(self):
         self.sessions, self.results, self.audits, self.saved = {}, {}, [], {}
@@ -88,6 +95,54 @@ class MemoryStore:
 
     def delete_session(self, sid):
         self.sessions.pop(sid, None)
+
+    # --- 평가 ------------------------------------------------------------------------------
+    def create_run(self, taskset, mode, config, config_hash, progress):
+        rid = str(uuid.uuid4())
+        self.runs[rid] = {"id": rid, "taskset": taskset, "mode": mode, "config": config,
+                          "config_hash": config_hash, "status": "running", "progress": progress,
+                          "summary": None, "is_baseline": False, "cost_usd": 0.0, "error": None,
+                          "started_at": now(), "finished_at": None}
+        self.run_results[rid] = []
+        return rid
+
+    def update_run(self, rid, progress=None, status=None, summary=None, cost_usd=None, error=None,
+                   finished=False):
+        r = self.runs[rid]
+        for k, v in (("progress", progress), ("status", status), ("summary", summary),
+                     ("cost_usd", cost_usd), ("error", error)):
+            if v is not None:
+                r[k] = v
+        if finished:
+            r["finished_at"] = now()
+
+    def add_eval_result(self, rid, row):
+        self.run_results[rid].append({k: row.get(k) for k in EVAL_FIELDS})
+
+    def get_run(self, rid):
+        if rid not in self.runs:
+            raise NotFound(rid)
+        return dict(self.runs[rid])
+
+    def list_runs(self, limit=30):
+        return sorted((dict(r) for r in self.runs.values()), key=lambda r: r["started_at"], reverse=True)[:limit]
+
+    def eval_results(self, rid):
+        return [dict(r) for r in self.run_results.get(rid, [])]
+
+    def set_baseline(self, rid, taskset, mode):
+        for r in self.runs.values():
+            if r["taskset"] == taskset and r["mode"] == mode:
+                r["is_baseline"] = r["id"] == rid
+
+    def baseline_run(self, taskset, mode):
+        return next((dict(r) for r in self.runs.values()
+                     if r["is_baseline"] and r["taskset"] == taskset and r["mode"] == mode), None)
+
+    def mark_interrupted_runs(self):
+        for r in self.runs.values():
+            if r["status"] == "running":
+                r.update(status="interrupted", finished_at=now())
 
 
 STATE_COLS = ("question", "status", "stop_reason", "answer", "messages", "pending")
@@ -202,3 +257,82 @@ class PgStore:
 
     def delete_saved(self, qid):
         self.db.execute("DELETE FROM lab_saved_queries WHERE id=%s", (qid,))
+
+    # --- 평가 ------------------------------------------------------------------------------
+    def create_run(self, taskset, mode, config, config_hash, progress):
+        rid = str(uuid.uuid4())
+        self.db.execute("INSERT INTO lab_eval_runs(id, taskset, mode, config, config_hash, status, progress)"
+                        " VALUES (%s,%s,%s,%s,%s,'running',%s)",
+                        (rid, taskset, mode, json.dumps(config, ensure_ascii=False), config_hash,
+                         json.dumps(progress)))
+        return rid
+
+    def update_run(self, rid, progress=None, status=None, summary=None, cost_usd=None, error=None,
+                   finished=False):
+        sets, vals = [], []
+        for col, v, enc in (("progress", progress, True), ("status", status, False), ("summary", summary, True),
+                            ("cost_usd", cost_usd, False), ("error", error, False)):
+            if v is not None:
+                sets.append(f"{col}=%s")
+                vals.append(json.dumps(v, ensure_ascii=False, default=str) if enc else v)
+        if finished:
+            sets.append("finished_at=now()")
+        if sets:
+            self.db.execute(f"UPDATE lab_eval_runs SET {', '.join(sets)} WHERE id=%s", (*vals, rid))
+
+    def add_eval_result(self, rid, row):
+        r = {k: row.get(k) for k in EVAL_FIELDS}
+        self.db.execute(
+            "INSERT INTO lab_eval_results(run_id, task_id, type, question, answer, result_ok, traj_ok, reason,"
+            " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (rid, r["task_id"], r["type"], r["question"], r["answer"], bool(r["result_ok"]), bool(r["traj_ok"]),
+             r["reason"], r["stop_reason"], r["quadrant"], r["turns"] or 0, r["tokens"] or 0,
+             r["cost_usd"] or 0, r["ms"] or 0, json.dumps(r["tools"] or []), json.dumps(r["held"] or []),
+             r["attempts"] or 0, r["judge_ok"], json.dumps(r["trace"] or [], ensure_ascii=False, default=str),
+             json.dumps(r["events"] or [], ensure_ascii=False, default=str)))
+
+    @staticmethod
+    def _run(r):
+        d = dict(zip(RUN_COLS, r))
+        d["id"] = str(d["id"])
+        for k in ("started_at", "finished_at"):
+            d[k] = d[k].isoformat() if d[k] else None
+        return d
+
+    def get_run(self, rid):
+        try:
+            uuid.UUID(str(rid))
+        except ValueError:
+            raise NotFound(rid)
+        r = self._one(f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE id=%s", (rid,))
+        if not r:
+            raise NotFound(rid)
+        return self._run(r)
+
+    def list_runs(self, limit=30):
+        return [self._run(r) for r in self.db.query(
+            f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs ORDER BY started_at DESC LIMIT %s", (limit,))]
+
+    def eval_results(self, rid):
+        cols = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
+                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
+                "trace", "events")
+        rows = self.db.query(f"SELECT {', '.join(cols)} FROM lab_eval_results WHERE run_id=%s ORDER BY id", (rid,))
+        return [dict(zip(cols, r)) for r in rows]
+
+    def set_baseline(self, rid, taskset, mode):
+        with self.db.conn() as c:
+            c.execute("UPDATE lab_eval_runs SET is_baseline=(id=%s) WHERE taskset=%s AND mode=%s",
+                      (rid, taskset, mode))
+
+    def baseline_run(self, taskset, mode):
+        r = self._one(f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE is_baseline AND taskset=%s"
+                      " AND mode=%s LIMIT 1", (taskset, mode))
+        return self._run(r) if r else None
+
+    def mark_interrupted_runs(self):
+        self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'")
+
+    def delete_run(self, rid):
+        self.db.execute("DELETE FROM lab_eval_runs WHERE id=%s", (rid,))

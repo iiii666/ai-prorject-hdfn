@@ -36,3 +36,28 @@ def test_demo_flow_on_real_db_survives_restart(pg):
         assert stale.status_code == 409
     finally:
         store.delete_session(s["id"])
+
+
+def test_eval_run_on_real_db(pg):
+    from agents.eval.service import EvalService
+    store = PgStore(pg)
+    svc = EvalService(store=store, db=pg, settings=load_settings({}))
+    c = TestClient(create_app(settings=load_settings({}), db=pg, evals=svc))
+    ids = []
+    try:
+        for over in ({}, {"max_turns": 2}):
+            r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo", "confirm": True,
+                                               "only": ["agg-001", "amb-001", "ref-001"], "config_overrides": over})
+            assert r.status_code == 202, r.text
+            ids.append(r.json()["id"])
+            svc.wait(ids[-1], 120)
+        a = c.get(f"/lab/eval/runs/{ids[0]}").json()
+        assert a["status"] == "done" and a["summary"]["result_rate"] == 1.0
+        assert {x["task_id"]: x["quadrant"] for x in a["results"]}["agg-001"] == "둘 다 맞음"
+        assert a["results"][0]["trace"] and a["results"][0]["tools"]
+        cmp_ = c.get(f"/lab/eval/compare?a={ids[0]}&b={ids[1]}").json()
+        assert cmp_["config_diff"]["max_turns"] == [10, 2]
+        assert [f["task_id"] for f in cmp_["flipped"]] == ["agg-001"]
+    finally:
+        for i in ids:
+            store.delete_run(i)

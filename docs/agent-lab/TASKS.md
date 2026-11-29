@@ -15,6 +15,7 @@
 > - 2026-11-28: Phase 4 완료. demo 모드 대표 질문 5종(점포별 매출·월별 추이·등급별 고객 수·채널별 주문·캠페인 대상)과 모호한 질문의 객관식 되묻기. 승인 시 사용자가 고친 SQL은 sqlguard로 다시 검사하고 감사 기록에 edited로 남긴다. 한도: 동시 2건, 분당 12건(step 기준), 세션 비용 상한은 CONFIG.max_cost_usd=LAB_COST_LIMIT_USD.
 > - 2026-11-28: Phase 5 완료(1차 완료 기준). 브라우저에서 demo 질문 → 승인 → 결과 표·차트 → 답변과 서비스 미실행 안내를 확인했다. lab_browser_smoke.py는 시스템 Chrome(CHROME_BINARY)으로 통과(Supabase 기준 약 55초). 원격 DB 지연 때문에 읽기 전용 설정을 한 번의 왕복으로 묶고, list_tables 행 수를 UNION 한 번으로 세고, 시작 시 메타데이터 캐시를 백그라운드로 채운다. Phase 6 이후는 사용자 요청 시 진행.
 > - 2026-11-29: Phase 6 완료. sql_v1 25문항의 gold_sql 18개가 현재 DB에서 실행됨을 PG 테스트로 확인(무답변 2개는 0행). demo 기준선(agents/eval/baselines/sql_v1.demo.json): 결과 56%·궤적 80%·사분면 14/0/6/5. demo 규칙 모델은 대표 시나리오 5개만 알아서 나머지는 되묻거나 틀리며, 이것이 demo 기준선이다. 규칙 판정자는 검증 문항 8개(참 4·거짓 4)에서 정확도 100%. live 평가와 LLM 판정자는 비용 때문에 아직 실행하지 않았다.
+> - 2026-11-29: Phase 7 완료. POST /lab/eval/runs는 confirm 없이 부르면 예상 호출·비용만 돌려주고(200), confirm이면 백그라운드 실행(202, 서버당 1건, cancel 가능). 서비스 재시작 시 running으로 남은 실행은 interrupted로 표시한다. 실행 요약에 판정자 검증 정확도와 판정자·채점기 일치율을 넣었다. 기준선은 taskset+mode별로 하나이고 실행 상세에 회귀(check)·뒤집힌 문항·CONFIG 차이를 함께 돌려준다. migrations/002_eval.sql로 결과 컬럼(quadrant·tools·held·attempts·judge_ok)을 추가했다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -83,10 +84,10 @@
 - [x] ✅ 통과
 
 ## Phase 7. 평가 API
-- [ ] T7-1 (Red) 실행 생성(예상 비용만) → confirm → 진행률 → 완료 요약 테스트.
-- [ ] T7-2 백그라운드 실행기(서버당 동시 1건, 중단 가능), `lab_eval_runs`/`lab_eval_results` 저장.
-- [ ] T7-3 기준선 지정, 비교 API.
-- [ ] ✅ 통과
+- [x] T7-1 (Red) 실행 생성(예상 비용만) → confirm → 진행률 → 완료 요약 테스트.
+- [x] T7-2 백그라운드 실행기(서버당 동시 1건, 중단 가능), `lab_eval_runs`/`lab_eval_results` 저장.
+- [x] T7-3 기준선 지정, 비교 API.
+- [x] ✅ 통과
 
 ## Phase 8. 에이전트 평가 탭 (React)
 > 참고: PLAN §5.5

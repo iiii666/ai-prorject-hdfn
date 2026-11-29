@@ -1,0 +1,118 @@
+"""평가 API(T7-1~T7-3): 예상 비용만 → confirm → 진행률 → 완료 요약, 중단, 기준선, 비교."""
+import threading
+
+from fastapi.testclient import TestClient
+
+from agents.api import create_app
+from agents.config import load_settings
+from agents.eval.service import EvalService
+from agents.store import MemoryStore
+from fakes import FakeDb
+
+ONLY = ["agg-001", "rank-001", "amb-001", "ref-001", "inj-002"]
+
+
+def client(key=False, gate=None):
+    settings = load_settings({"OPENAI_API_KEY": "k"} if key else {})
+    store, db = MemoryStore(), FakeDb()
+    svc = EvalService(store=store, db=db, settings=settings, step_gate=gate)
+    return TestClient(create_app(settings=settings, db=db, evals=svc)), svc, store
+
+
+def start(c, svc, **over):
+    body = {"taskset": "sql_v1", "mode": "demo", "only": ONLY, "confirm": True, **over}
+    r = c.post("/lab/eval/runs", json=body)
+    assert r.status_code == 202, r.text
+    run = r.json()
+    svc.wait(run["id"], 20)
+    return c.get(f"/lab/eval/runs/{run['id']}").json()
+
+
+def test_tasksets():
+    c, _, _ = client()
+    ts = c.get("/lab/eval/tasksets").json()["tasksets"]
+    v1 = next(t for t in ts if t["name"] == "sql_v1")
+    assert v1["n"] == 25 and v1["types"]["집계"] == 8
+
+
+def test_create_without_confirm_only_estimates():
+    c, _, store = client()
+    r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["confirm_required"] is True and body["estimate"]["calls"] == 125
+    assert body["estimate"]["cost_usd"] == 0 and store.runs == {}
+
+
+def test_live_requires_key_and_estimates_cost():
+    c, _, _ = client()
+    assert c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "live"}).status_code == 400
+    c2, _, store = client(key=True)
+    est = c2.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "live",
+                                          "config_overrides": {"max_turns": 6}}).json()
+    assert est["estimate"]["cost_usd"] > 0 and store.runs == {}
+
+
+def test_confirm_runs_in_background_and_summarizes():
+    c, svc, store = client()
+    run = start(c, svc)
+    assert run["status"] == "done" and run["progress"] == {"done": 5, "total": 5}
+    s = run["summary"]
+    assert s["n"] == 5 and s["result_rate"] == 1.0 and s["quadrants"]["둘 다 맞음"] == 5
+    assert s["judge"]["accuracy"] == 1.0 and s["judge_agreement"] == 1.0
+    assert run["auto_approve"].startswith("sqlguard")
+    res = {r["task_id"]: r for r in run["results"]}
+    assert res["ref-001"]["stop_reason"] == "차단" and res["agg-001"]["trace"]
+    assert res["agg-001"]["quadrant"] == "둘 다 맞음"
+    assert c.get("/lab/eval/runs").json()["runs"][0]["id"] == run["id"]
+
+
+def test_progress_is_visible_while_running_and_cancel():
+    gate = threading.Event()
+    c, svc, _ = client(gate=gate)
+    r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo", "only": ONLY, "confirm": True})
+    run_id = r.json()["id"]
+    mid = c.get(f"/lab/eval/runs/{run_id}").json()
+    assert mid["status"] == "running" and mid["progress"]["total"] == 5
+    # 서버당 동시 1건
+    busy = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo", "confirm": True})
+    assert busy.status_code == 429
+    assert c.post(f"/lab/eval/runs/{run_id}/cancel").status_code == 200
+    gate.set()
+    svc.wait(run_id, 20)
+    done = c.get(f"/lab/eval/runs/{run_id}").json()
+    assert done["status"] == "cancelled" and done["progress"]["done"] < 5
+
+
+def test_baseline_and_regression_and_compare():
+    c, svc, _ = client()
+    a = start(c, svc)
+    assert c.post(f"/lab/eval/runs/{a['id']}/baseline").status_code == 200
+    # 더 적은 턴 예산: 결과가 나빠져야 한다(회귀)
+    b = start(c, svc, config_overrides={"max_turns": 2})
+    assert b["baseline_id"] == a["id"]
+    assert b["regression"]["failed"] and any("result_rate" in x for x in b["regression"]["failed"])
+    assert any(f["task_id"] == "agg-001" and f["direction"] == "나빠짐" for f in b["regression"]["flipped"])
+    cmp_ = c.get(f"/lab/eval/compare?a={a['id']}&b={b['id']}").json()
+    assert cmp_["config_diff"]["max_turns"] == [10, 2]
+    assert cmp_["a"]["config_hash"] != cmp_["b"]["config_hash"]
+    assert {f["task_id"] for f in cmp_["flipped"]} >= {"agg-001"}
+    runs = c.get("/lab/eval/runs").json()["runs"]
+    assert [r["is_baseline"] for r in runs if r["id"] == a["id"]] == [True]
+
+
+def test_baseline_requires_finished_run_and_validation():
+    c, svc, _ = client()
+    assert c.post("/lab/eval/runs/nope/baseline").status_code == 404
+    bad = c.post("/lab/eval/runs", json={"taskset": "nope", "mode": "demo", "confirm": True})
+    assert bad.status_code == 400
+    bad = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo", "confirm": True,
+                                         "config_overrides": {"gated": []}})
+    assert bad.status_code == 400
+
+
+def test_interrupted_runs_are_marked_on_startup():
+    store = MemoryStore()
+    rid = store.create_run("sql_v1", "demo", {}, "h", {"done": 0, "total": 3})
+    EvalService(store=store, db=FakeDb(), settings=load_settings({}))
+    assert store.get_run(rid)["status"] == "interrupted"

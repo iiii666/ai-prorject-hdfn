@@ -23,8 +23,8 @@ class Verdict(BaseModel):
 
 
 def _table(result, limit=30):
-    return json.dumps({"columns": result["columns"], "rows": result["rows"][:limit]}, ensure_ascii=False,
-                      default=str)
+    return json.dumps({"columns": result["columns"], "rows": result["rows"][:limit],
+                       "row_count": len(result["rows"])}, ensure_ascii=False, default=str)
 
 
 def rule_judge(result, answer):
