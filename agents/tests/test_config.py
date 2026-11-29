@@ -29,3 +29,9 @@ def test_price_uses_longest_prefix():
     assert price("gpt-5.4-2026", prices) == (2.5, 15.0)
     assert price("unknown", prices) == (0.0, 0.0)
     assert cost_usd("gpt-5.4", 1_000_000, 100_000, prices) == 2.5 + 1.5
+
+
+def test_steps_per_minute_default_and_env():
+    # 분당 step 한도(PLAN §4 T4-5). CI의 빠른 로컬 DB에서 스모크가 한도에 걸리지 않게 환경변수로 올릴 수 있다.
+    assert load_settings({}).steps_per_minute == 12
+    assert load_settings({"LAB_STEPS_PER_MINUTE": "120"}).steps_per_minute == 120

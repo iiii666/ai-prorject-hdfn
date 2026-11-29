@@ -30,6 +30,7 @@ class Settings:
     cost_limit_usd: float
     has_key: bool
     prices: dict
+    steps_per_minute: int = 12
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -45,6 +46,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         cost_limit_usd=float(env.get("LAB_COST_LIMIT_USD") or 0.50),
         has_key=bool(env.get("OPENAI_API_KEY")),
         prices=prices,
+        steps_per_minute=int(env.get("LAB_STEPS_PER_MINUTE") or 12),
     )
 
 

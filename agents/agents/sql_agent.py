@@ -72,7 +72,7 @@ def _strip(out: str) -> str:
 class SqlAgentService:
     def __init__(self, store, db, settings: Settings, limits=None, live_client=None, config=None):
         self.store, self.db, self.settings = store, db, settings
-        self.limits = limits or Limits()
+        self.limits = limits or Limits(per_minute=settings.steps_per_minute)
         self._live = live_client
         self.config = config or dict(CONFIG)
 

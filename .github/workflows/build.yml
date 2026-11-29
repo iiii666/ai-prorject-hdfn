@@ -71,6 +71,9 @@ jobs:
           /tmp/dw-browser-venv/bin/python tests/investigation_browser_smoke.py
           /tmp/dw-browser-venv/bin/python tests/history_browser_smoke.py
       - name: Browser agent lab
+        env:
+          # 로컬 DB가 빨라 스모크의 연속 step이 기본 분당 12건 한도에 걸리지 않게 올린다
+          LAB_STEPS_PER_MINUTE: "600"
         run: |
           (cd agents && uv run python -m agents > ../work/lab-server.log 2>&1 &)
           for i in $(seq 1 60); do

@@ -140,6 +140,13 @@ def test_rate_limit_per_minute():
     assert r.status_code == 429 and "한도" in r.json()["error"]
 
 
+def test_service_default_limit_comes_from_settings():
+    settings = load_settings({"LAB_STEPS_PER_MINUTE": "3"})
+    svc = SqlAgentService(store=MemoryStore(), db=FakeDb(), settings=settings)
+    assert svc.limits.per_minute == 3
+    assert SqlAgentService(store=MemoryStore(), db=FakeDb(), settings=load_settings({})).limits.per_minute == 12
+
+
 def test_concurrency_limit():
     lim = Limits(concurrent=1, per_minute=100)
     assert lim.acquire() is None

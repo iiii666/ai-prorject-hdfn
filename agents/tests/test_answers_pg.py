@@ -31,7 +31,8 @@ CASES = {
 
 @pytest.fixture(scope="module")
 def api(pg):
-    settings = load_settings({})
+    # 로컬 DB에서는 6개 테스트가 1초 안에 끝나 기본 분당 12건 한도에 걸린다(2026-11-29 CI). 한도는 test_api_sql이 따로 검사한다.
+    settings = load_settings({"LAB_STEPS_PER_MINUTE": "1000"})
     store = PgStore(pg)
     client = TestClient(create_app(settings=settings, db=pg, sql=SqlAgentService(store, pg, settings)))
     made = []
@@ -44,7 +45,9 @@ def finish(c, made, question, option=None):
     s = c.post("/lab/sql/sessions", json={"question": question, "mode": "demo"}).json()
     made.append(s["id"])
     for _ in range(4):
-        s = c.post(f"/lab/sql/sessions/{s['id']}/step", json={"version": s["version"]}).json()
+        r = c.post(f"/lab/sql/sessions/{s['id']}/step", json={"version": s["version"]})
+        assert r.status_code == 200, r.text
+        s = r.json()
         if s["status"] == "needs_input":
             p = s["pending"][0]
             s = c.post(f"/lab/sql/sessions/{s['id']}/answer",
