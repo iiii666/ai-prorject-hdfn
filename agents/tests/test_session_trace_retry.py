@@ -75,3 +75,26 @@ def test_retry_gives_up_after_three():
     with pytest.raises(Err):
         with_retry(always, tries=3, sleep=lambda s: None)
     assert len(n) == 3
+
+
+def test_compact_keeps_schema_outputs():
+    """실제 AI 평가에서 describe_table 결과가 압축되자 모델이 같은 테이블을 다시 조회했다.
+    스키마 메타데이터는 압축하지 않고, 큰 실행 결과만 줄인다."""
+    def fc(i, name):
+        return {"type": "function_call", "name": name, "call_id": f"c{i}", "arguments": "{}"}
+    msgs = [{"role": "user", "content": "q"}]
+    for i, name in enumerate(["list_tables", "describe_table", "describe_table", "describe_table", "run_sql",
+                              "dry_run_sql", "run_sql"]):
+        msgs += [fc(i, name), out(i, "x" * 500)]
+    small = compact(msgs, keep_last=2)
+    outs = {m["call_id"]: m["output"] for m in small if m.get("type") == "function_call_output"}
+    assert all(not outs[f"c{i}"].startswith("[압축됨]") for i in range(4))   # 스키마 정보 유지
+    assert outs["c4"].startswith("[압축됨]")                                  # 오래된 실행 결과는 압축
+    assert not outs["c5"].startswith("[압축됨]") and not outs["c6"].startswith("[압축됨]")
+
+
+def test_instructions_ask_tool_not_text_for_approval():
+    from agents.harness.core import CONFIG
+    text = CONFIG["instructions"]
+    assert "전체 기간" in text and "ordered_at" in text
+    assert "글로 승인" in text or "텍스트로 승인" in text

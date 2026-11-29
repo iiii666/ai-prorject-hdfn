@@ -166,7 +166,7 @@ class SqlTools:
         except SqlError as e:
             return f"error: SQL 오류: {e}. describe_table로 컬럼 이름과 타입을 확인하고 고친다."
         return {"ok": True, "sql": g.sql, "tables": sorted(g.tables), "estimated_cost": plan["total_cost"],
-                "estimated_rows": plan["plan_rows"], "note": "검증 통과. run_sql은 사용자 승인이 필요하다."}
+                "estimated_rows": plan["plan_rows"], "note": "검증 통과. 이어서 이 SQL로 run_sql을 호출한다(승인은 시스템이 사용자에게 받는다)."}
 
     def run_sql(self, sql, purpose):
         g = check(sql)

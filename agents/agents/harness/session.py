@@ -51,9 +51,18 @@ class AgentState:
         return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
-def compact(messages, keep_last=2, limit=200):
-    """오래된 도구 결과를 한 줄 요약으로 바꾼 사본을 돌려준다(원본 유지)."""
-    idx = [i for i, m in enumerate(messages) if m.get("type") == "function_call_output"]
+KEEP_TOOLS = frozenset({"list_tables", "describe_table"})   # 스키마는 작고 계속 필요하므로 압축하지 않는다
+
+
+def compact(messages, keep_last=2, limit=200, keep_tools=KEEP_TOOLS):
+    """오래된 도구 결과를 한 줄 요약으로 바꾼 사본을 돌려준다(원본 유지).
+
+    스키마 메타데이터(list_tables, describe_table)는 압축하지 않는다. 압축하면 모델이 같은 뷰를
+    다시 조회하는 반복이 생긴다(2026-11-29 실제 AI 평가에서 확인).
+    """
+    names = {m["call_id"]: m.get("name") for m in messages if m.get("type") == "function_call"}
+    idx = [i for i, m in enumerate(messages) if m.get("type") == "function_call_output"
+           and names.get(m["call_id"]) not in keep_tools]
     old = set(idx[:-keep_last] if keep_last else idx)
     out = []
     for i, m in enumerate(messages):
