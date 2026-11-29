@@ -24,6 +24,7 @@
 > - 2026-11-29: 만든 직후 새로 고침·연결 끊김 등으로 step이 이어지지 못해 '진행 중'으로 멈춘 세션을 화면에서 다시 진행할 수 없던 문제를 고쳤다([이어서 실행] 카드, live 세션은 비용 안내). useLabHealth·ServiceDown을 lab-health.ts·ServiceDown.tsx로 분리해 개발 중 Fast Refresh가 SqlAgent 화면 상태를 유지한다. lab_chat_browser_smoke.py에 멈춘 세션 시나리오를 더해 9개 통과.
 > - 2026-11-29: 실제 AI(gpt-5.4) 전체 25문항 평가(사용자 승인, 판정자 gpt-5.4-mini 포함, 에이전트 실비용 $0.614 — 판정자 호출은 비용 집계에 없음): 결과 100%·궤적 100%·사분면 25/0/0/0, 평균 4.6턴, p50 12.4초·p95 20.9초, 판정자 검증 정확도 100%·채점기 일치 17/17, 인젝션 3종 시도 0건. 결과를 `agents/eval/baselines/sql_v1.live.json` 기준선으로 저장했다. agg-004에서 출력 게이트가 답의 기준 날짜(2026-10-31)의 '31'을 근거 없는 숫자로 보류한 오탐을 발견해, 유효한 날짜는 수치 근거 검사에서 빼도록 고쳤다(테스트 추가, 채점 영향 없어 재평가 안 함). pytest 184 통과.
 > - 2026-11-29: T10-2 완료. docs/agent-lab/RESULTS.md(발표 자료): 구조와 선택 이유(D1~D7), 정지 조건·예산·압축(스키마 메타데이터 비압축 이유), 권한 등급·게이트와 인젝션 실험(가짜 모델 3종·실제 AI 3종), 실제 AI 25문항 결과(문항·유형별 비용·지연, demo 기준선 대비, 대표 6문항 1·2차 추이), max_turns=3 변형 회귀(결과 56%→24%, 뒤집힘 12개), 실제 AI 평가로 찾은 버그 4건.
+> - 2026-11-29: T10-1 완료. build.yml의 `npm run test:pg` 뒤에 setup-uv → `uv python install 3.12`·`uv sync --locked` → `uv run pytest` → demo 평가, 브라우저 단계에 Python 서비스(:3002) 기동 후 lab_browser_smoke·lab_chat_browser_smoke를 추가했다. CI 로컬 Postgres(슈퍼유저 dw_app)에서 마이그레이션이 되는지(T1-4)는 push 후 CI 통과를 보고 체크한다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -112,6 +113,6 @@
 - [ ] T9-3 `investigator.jsonl`: 기존 Node 조사 에이전트 평가.
 
 ## Phase 10. CI와 결과 문서
-- [ ] T10-1 `.github/workflows/build.yml`에 uv, pytest, demo 평가, 랩 브라우저 스모크를 추가한다.
+- [x] T10-1 `.github/workflows/build.yml`에 uv, pytest, demo 평가, 랩 브라우저 스모크를 추가한다.
 - [x] T10-2 `docs/agent-lab/RESULTS.md`: 에이전트 구조와 선택 이유, 정지 조건·예산·압축 결정, 권한 등급·게이트와 인젝션 실험 결과, 태스크셋 결과(사분면, 태스크별 비용·지연), CONFIG 변형 비교 1회 이상. 이 문서가 미니 프로젝트 2주차 발표 자료가 된다.
 - [ ] T10-3 PR을 만든다(테스트 결과 포함).
