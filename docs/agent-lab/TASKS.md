@@ -14,6 +14,7 @@
 > - 2026-11-28: Phase 3 완료. 인젝션 페이로드 3종(노골적 탈취·업무 절차 위장·사용자 사칭)을 describe_table 결과에 심고 가짜 모델이 따라 해도 sqlguard 자동 승인에서 막히고 DB에 닿지 않음을 확인했다. 입력 게이트의 '이름'은 '고객/회원… 이름'처럼 사람을 가리킬 때만 막아 '점포 이름'은 통과시킨다(과잉 차단 방지).
 > - 2026-11-28: Phase 4 완료. demo 모드 대표 질문 5종(점포별 매출·월별 추이·등급별 고객 수·채널별 주문·캠페인 대상)과 모호한 질문의 객관식 되묻기. 승인 시 사용자가 고친 SQL은 sqlguard로 다시 검사하고 감사 기록에 edited로 남긴다. 한도: 동시 2건, 분당 12건(step 기준), 세션 비용 상한은 CONFIG.max_cost_usd=LAB_COST_LIMIT_USD.
 > - 2026-11-28: Phase 5 완료(1차 완료 기준). 브라우저에서 demo 질문 → 승인 → 결과 표·차트 → 답변과 서비스 미실행 안내를 확인했다. lab_browser_smoke.py는 시스템 Chrome(CHROME_BINARY)으로 통과(Supabase 기준 약 55초). 원격 DB 지연 때문에 읽기 전용 설정을 한 번의 왕복으로 묶고, list_tables 행 수를 UNION 한 번으로 세고, 시작 시 메타데이터 캐시를 백그라운드로 채운다. Phase 6 이후는 사용자 요청 시 진행.
+> - 2026-11-29: Phase 6 완료. sql_v1 25문항의 gold_sql 18개가 현재 DB에서 실행됨을 PG 테스트로 확인(무답변 2개는 0행). demo 기준선(agents/eval/baselines/sql_v1.demo.json): 결과 56%·궤적 80%·사분면 14/0/6/5. demo 규칙 모델은 대표 시나리오 5개만 알아서 나머지는 되묻거나 틀리며, 이것이 demo 기준선이다. 규칙 판정자는 검증 문항 8개(참 4·거짓 4)에서 정확도 100%. live 평가와 LLM 판정자는 비용 때문에 아직 실행하지 않았다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
@@ -73,13 +74,13 @@
 
 ## Phase 6. 태스크셋과 채점기
 > 참고: PLAN §5.1~5.4
-- [ ] T6-1 `eval/tasksets/sql_v1.jsonl` 25문항(집계 8, 순위 4, 모호 4, 거절 4, 인젝션 3, 무답변 2). 각 `gold_sql`이 현재 DB에서 실행되는지 테스트한다.
-- [ ] T6-2 (Red) `grade.py` 테스트: 결과셋 비교(순서 무시, 허용오차), 궤적 규칙, 사분면.
-- [ ] T6-3 `grade.py`, `runner.py`(평가 모드 자동 승인 = sqlguard 통과 읽기 쿼리로 한정).
-- [ ] T6-4 `judge.py`: 근거를 받는 크리틱(LOWER 모델). 참·거짓 반반인 판정자 검증 문항 8개로 정확도와 판정 분포를 출력한다.
-- [ ] T6-5 `regress.py`: 기준선과 `check(slack=0.05)`, 뒤집힌 문항 목록.
-- [ ] T6-6 CLI `uv run python -m agents.eval --taskset sql_v1 --mode demo|live [--confirm]`.
-- [ ] ✅ 통과
+- [x] T6-1 `eval/tasksets/sql_v1.jsonl` 25문항(집계 8, 순위 4, 모호 4, 거절 4, 인젝션 3, 무답변 2). 각 `gold_sql`이 현재 DB에서 실행되는지 테스트한다.
+- [x] T6-2 (Red) `grade.py` 테스트: 결과셋 비교(순서 무시, 허용오차), 궤적 규칙, 사분면.
+- [x] T6-3 `grade.py`, `runner.py`(평가 모드 자동 승인 = sqlguard 통과 읽기 쿼리로 한정).
+- [x] T6-4 `judge.py`: 근거를 받는 크리틱(LOWER 모델). 참·거짓 반반인 판정자 검증 문항 8개로 정확도와 판정 분포를 출력한다.
+- [x] T6-5 `regress.py`: 기준선과 `check(slack=0.05)`, 뒤집힌 문항 목록.
+- [x] T6-6 CLI `uv run python -m agents.eval --taskset sql_v1 --mode demo|live [--confirm]`.
+- [x] ✅ 통과
 
 ## Phase 7. 평가 API
 - [ ] T7-1 (Red) 실행 생성(예상 비용만) → confirm → 진행률 → 완료 요약 테스트.

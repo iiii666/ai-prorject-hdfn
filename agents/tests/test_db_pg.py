@@ -102,3 +102,18 @@ def test_sql_tools_against_real_db(pg):
     out = t.run_sql(sql, "점포별 매출")
     assert out["row_count"] == 3 and out["columns"] == ["store", "sales"]
     assert t.run_sql("SELECT name FROM lab.v_customers", "x").startswith("error:")
+
+
+def test_every_gold_sql_runs_on_current_db(pg):
+    """T6-1: 정답은 평가 시점에 현재 DB에서 만든다. 무답변 문항의 정답은 0행이어야 한다."""
+    from agents.eval.runner import load_taskset
+    for t in load_taskset("sql_v1"):
+        if not t["gold_sql"]:
+            continue
+        r = pg.run_readonly(t["gold_sql"], timeout_ms=15000)
+        if t["expect"]["no_data"]:
+            assert r["rows"] == [], t["id"]
+        else:
+            assert r["rows"], t["id"]
+            if t["compare"] == "top1":
+                assert len(r["rows"]) == 1, t["id"]

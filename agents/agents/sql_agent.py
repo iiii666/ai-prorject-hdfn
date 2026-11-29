@@ -52,6 +52,17 @@ class Limits:
         self.sem.release()
 
 
+def held_numbers(s: AgentState) -> list[str]:
+    """출력 게이트: 최종 답의 숫자 중 도구 결과(근거)에 없던 것."""
+    if s.stop_reason != "완료":
+        return []
+    seen = set()
+    for m in s.messages:
+        if m.get("type") == "function_call_output" and not m["output"].startswith("error"):
+            seen |= numbers_in(m["output"])
+    return output_gate(s.answer or "", seen, s.question)
+
+
 def _strip(out: str) -> str:
     if out.startswith("<데이터>"):
         out = out[len("<데이터>\n"): out.rfind("\n</데이터>")]
@@ -129,12 +140,7 @@ class SqlAgentService:
         for p in s.pending:
             if p["name"] == "run_sql" and "check" not in p:
                 p["check"] = self.precheck(p["args"].get("sql", ""))
-        if s.stop_reason == "완료":
-            seen = set()
-            for m in s.messages:
-                if m.get("type") == "function_call_output" and not m["output"].startswith("error"):
-                    seen |= numbers_in(m["output"])
-            s.held = output_gate(s.answer or "", seen, s.question)
+        s.held = held_numbers(s)
 
     def precheck(self, sql):
         g = check(sql)
