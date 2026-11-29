@@ -27,7 +27,7 @@
 > - 2026-11-29: T10-1 완료. build.yml의 `npm run test:pg` 뒤에 setup-uv → `uv python install 3.12`·`uv sync --locked` → `uv run pytest` → demo 평가, 브라우저 단계에 Python 서비스(:3002) 기동 후 lab_browser_smoke·lab_chat_browser_smoke를 추가했다. CI 로컬 Postgres(슈퍼유저 dw_app)에서 마이그레이션이 되는지(T1-4)는 push 후 CI 통과를 보고 체크한다.
 > - 2026-11-29: SQL 에이전트 탭에 응답 소요 시간 표시를 추가했다(사용자 요청). 생성 중에는 상단 바('응답 생성 중')와 타임라인('다음 도구를 고르고 있습니다…')에 경과 초를 0.1초 단위로 실시간 표시하고, 끝나면 상단 바에 '마지막 응답 N초'(사용자가 기다린 시간), 답변 카드에 '에이전트 처리 시간'(트레이스의 모델·도구 실행 합계, 승인 대기 제외)과 이번 응답 대기 시간을 보여 준다. lab_browser_smoke.py에 타이머 표시·완료 후 시간 표시 검사를 더해 통과.
 > - 2026-11-29: PR #9 첫 CI에서 로컬 Postgres 마이그레이션과 PG 통합 테스트는 통과했지만, test_answers_pg가 분당 step 한도(12건)에 걸려 실패했다(로컬 DB가 빨라 6개 테스트가 1초 안에 끝남). 한도를 `LAB_STEPS_PER_MINUTE`(기본 12)로 설정할 수 있게 하고, 이 테스트와 CI 브라우저 스모크 단계는 한도를 올렸다. pytest 186 통과.
-> - 2026-11-29: T1-4·T10-3 완료. PR #9(https://github.com/iiii666/ai-prorject-hdfn/pull/9)의 CI(run 46256944983)가 모든 단계를 통과했다 — 로컬 Postgres(슈퍼유저 dw_app)에서 lab 마이그레이션·pytest 186, demo 평가 회귀 검사, 랩 브라우저 스모크 2종 포함.
+> - 2026-11-29: T1-4·T10-3 완료. PR #9(https://github.com/iiii666/ai-prorject-hdfn/pull/9)의 CI(run 46256944983)에서 테스트 단계는 모두 통과했다 — 로컬 Postgres(슈퍼유저 dw_app)에서 lab 마이그레이션·pytest 186, demo 평가 회귀 검사, 랩 브라우저 스모크 2종 포함. 다만 작업 뒤 정리 단계(setup-uv 캐시 정리)가 실패해 실행 전체는 실패로 끝났다. 원인은 브라우저 단계에서 `uv run`으로 띄운 랩 서비스가 uv 캐시 잠금을 계속 잡고 있던 것이라, 서비스를 `.venv/bin/python`으로 직접 띄우도록 고쳤다.
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).
