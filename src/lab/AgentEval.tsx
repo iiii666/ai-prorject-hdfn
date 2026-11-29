@@ -26,7 +26,8 @@ import {
   type Summary,
   type Taskset,
 } from "./lab-api";
-import { ServiceDown, useLabHealth } from "./SqlAgent";
+import ServiceDown from "./ServiceDown";
+import { useLabHealth } from "./lab-health";
 import TraceView from "./TraceView";
 import "./lab.css";
 

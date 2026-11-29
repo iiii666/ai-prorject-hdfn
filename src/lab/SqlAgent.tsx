@@ -12,10 +12,9 @@ import {
 import {
   Bot,
   Check,
-  CircleAlert,
   Pencil,
   Play,
-  RefreshCw,
+  RotateCw,
   Save,
   ShieldCheck,
   X,
@@ -25,7 +24,6 @@ import {
   stopTone,
   usd,
   type Cell,
-  type LabHealth,
   type LabResult,
   type Pending,
   type SavedQuery,
@@ -34,6 +32,8 @@ import {
   type TimelineItem,
 } from "./lab-api";
 import TraceView from "./TraceView";
+import ServiceDown from "./ServiceDown";
+import { useLabHealth } from "./lab-health";
 import "./lab.css";
 
 const EXAMPLES = [
@@ -49,58 +49,6 @@ const STATUS_TEXT: Record<SqlSession["status"], string> = {
   needs_input: "입력 대기",
   stopped: "정지",
 };
-
-export function ServiceDown({
-  error,
-  onRetry,
-}: {
-  error: string;
-  onRetry: () => void;
-}) {
-  return (
-    <section className="lab-down" role="alert">
-      <CircleAlert size={22} />
-      <div>
-        <h2>에이전트 서비스에 연결할 수 없습니다</h2>
-        <p>{error}</p>
-        <p>
-          AI 에이전트 랩은 Python 서비스(<code>agents/</code>, 포트 3002)를
-          씁니다. <code>npm run dev</code>로 함께 실행하거나, 따로 시작하려면{" "}
-          <code>cd agents &amp;&amp; uv run python -m agents</code>를
-          실행하세요. 다른 탭은 그대로 사용할 수 있습니다.
-        </p>
-        <button className="outline" onClick={onRetry}>
-          <RefreshCw size={14} /> 다시 확인
-        </button>
-      </div>
-    </section>
-  );
-}
-
-export function useLabHealth() {
-  const [health, setHealth] = useState<LabHealth | null>(null);
-  const [error, setError] = useState("");
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    let live = true;
-    setError("");
-    lab
-      .health()
-      .then((h) => {
-        if (!live) return;
-        setHealth(h);
-        if (h.database !== "ok")
-          setError(
-            "에이전트 서비스는 실행 중이지만 DB에 연결하지 못했습니다. .env의 DATABASE_URL을 확인하세요.",
-          );
-      })
-      .catch((e: Error) => live && (setHealth(null), setError(e.message)));
-    return () => {
-      live = false;
-    };
-  }, [tick]);
-  return { health, error, retry: () => setTick((t) => t + 1) };
-}
 
 const isNum = (v: Cell) => typeof v === "number";
 
@@ -482,6 +430,25 @@ export default function SqlAgent() {
           )}
         </section>
         <section className="lab-right">
+          {session?.status === "running" && !busy && (
+            // 만든 직후 새로 고침·연결 끊김 등으로 step이 이어지지 못한 세션을 다시 진행한다.
+            <section className="lab-card lab-resume" aria-label="이어서 실행">
+              <h3>
+                <RotateCw size={15} /> 실행이 도중에 멈춘 세션입니다
+              </h3>
+              <p className="lab-note">
+                {session.turns}턴까지 진행되었습니다.{" "}
+                {session.mode === "live"
+                  ? "이어서 실행하면 실제 AI를 호출해 비용이 듭니다."
+                  : "샘플 시연 모드라 비용이 없습니다."}
+              </p>
+              <div className="lab-actions">
+                <button className="primary" onClick={() => drive(Promise.resolve(session))}>
+                  <Play size={14} /> 이어서 실행
+                </button>
+              </div>
+            </section>
+          )}
           {session && pending?.name === "run_sql" && (
             <SqlCard
               key={pending.call_id}

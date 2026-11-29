@@ -118,6 +118,22 @@ with sync_playwright() as p:
     expect(side.get_by_role('button', name=re.compile(f'#{tag}f'))).to_contain_text('차단')
     step('세션 목록 상태(완료·차단) 표시')
 
+    # 9) 만든 직후 step이 이어지지 못해 '진행 중'으로 멈춘 세션을 [이어서 실행]으로 끝까지 진행한다.
+    page.evaluate("""q => fetch('/api/lab/sql/sessions', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, mode: 'demo'})})""",
+                  f'고객 등급별 고객 수를 알려줘 #{tag}g')
+    page.reload()
+    side.get_by_role('button', name=re.compile(f'#{tag}g')).click()
+    resume = page.get_by_role('region', name='이어서 실행')
+    expect(resume).to_be_visible(timeout=LONG)
+    expect(resume).to_contain_text('비용이 없습니다')
+    resume.get_by_role('button', name='이어서 실행', exact=True).click()
+    expect(card).to_be_visible(timeout=LONG)
+    expect(resume).to_have_count(0)
+    page.get_by_role('button', name='실행 승인', exact=True).click()
+    expect(answer).to_contain_text('고객이 가장 많은 등급', timeout=LONG)
+    step('멈춘 세션 → 이어서 실행 → 승인 → 답변')
+
     page.screenshot(path=str(work / 'lab-chat-flow.png'), full_page=True)
     assert not errors, errors
     browser.close()
