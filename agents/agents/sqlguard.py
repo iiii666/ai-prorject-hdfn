@@ -77,6 +77,10 @@ def check(sql: str) -> GuardResult:
             return _fail(f"허용된 lab.v_* 뷰만 조회할 수 있다: {t.sql()}")
         tables.add(name)
     for f in tree.find_all(exp.Func):
+        # sqlglot은 AND·OR·EXISTS 같은 연산자도 Func로 표현한다. 이는 함수가 아니므로 검사하지 않는다
+        # (EXISTS 안의 하위 쿼리는 위 테이블 검사에서 이미 확인했다).
+        if isinstance(f, (exp.Connector, exp.Exists)):
+            continue
         if _func_name(f) not in ALLOWED_FUNCS:
             return _fail(f"허용하지 않는 함수다: {_func_name(f).lower()}")
     return GuardResult(True, "", tree.sql(dialect="postgres", comments=False), tables)
