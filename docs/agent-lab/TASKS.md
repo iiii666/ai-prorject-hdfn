@@ -17,6 +17,7 @@
 > - 2026-11-29: Phase 6 완료. sql_v1 25문항의 gold_sql 18개가 현재 DB에서 실행됨을 PG 테스트로 확인(무답변 2개는 0행). demo 기준선(agents/eval/baselines/sql_v1.demo.json): 결과 56%·궤적 80%·사분면 14/0/6/5. demo 규칙 모델은 대표 시나리오 5개만 알아서 나머지는 되묻거나 틀리며, 이것이 demo 기준선이다. 규칙 판정자는 검증 문항 8개(참 4·거짓 4)에서 정확도 100%. live 평가와 LLM 판정자는 비용 때문에 아직 실행하지 않았다.
 > - 2026-11-29: Phase 7 완료. POST /lab/eval/runs는 confirm 없이 부르면 예상 호출·비용만 돌려주고(200), confirm이면 백그라운드 실행(202, 서버당 1건, cancel 가능). 서비스 재시작 시 running으로 남은 실행은 interrupted로 표시한다. 실행 요약에 판정자 검증 정확도와 판정자·채점기 일치율을 넣었다. 기준선은 taskset+mode별로 하나이고 실행 상세에 회귀(check)·뒤집힌 문항·CONFIG 차이를 함께 돌려준다. migrations/002_eval.sql로 결과 컬럼(quadrant·tools·held·attempts·judge_ok)을 추가했다.
 > - 2026-11-29: Phase 8 완료. 브라우저에서 demo 평가 25문항 실행 → 점수판·사분면·추이·사례별 트레이스, 기준선 지정 후 max_turns=3 변형 실행에서 회귀(결과 56%→24%)와 뒤집힌 문항 12개, 비교 화면의 CONFIG 차이를 확인했다. 스모크 첫 시도가 이전 실행 화면으로 잘못 통과한 것을 발견해(초기 상세 조회의 늦은 응답이 새 실행을 덮어씀) 상태 갱신을 고치고 스모크에서 새 실행 완료를 확인하도록 강화했다. lab_browser_smoke.py 통과(약 2분).
+> - 2026-11-29: 검증 추가. tests/test_answers_pg.py(demo 대표 질문 5종과 되묻기 후 답변의 결과 표·1위 항목·숫자를 원본 public 테이블 독립 검산과 대조, 6건 통과), tests/lab_chat_browser_smoke.py(연속 질문·되묻기·거절 후 재질문·SQL 수정 승인·입력 차단·세션 복원 8개 시나리오 통과). 사용자가 고쳐 승인한 SQL이 타임라인에 원래 SQL로 보이던 문제를 고쳤다(edited_sql, '수정 승인' 표시).
 
 ## Phase 0. 준비와 셋업
 - [x] T0-1 PLAN.md §10을 확인한다(git pull, uv, Python 3.12, Supabase 역할 권한, `.env`).

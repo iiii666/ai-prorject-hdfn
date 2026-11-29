@@ -172,7 +172,7 @@ class SqlAgentService:
             tools.edited = edited
             args = {**p["args"], "sql": final}
             rt.trace.event("run_sql", grade_of("run_sql"), True, args)
-            s.events[-1]["by"] = "user"
+            s.events[-1].update(by="user", call_id=call_id, edited=edited)
             out = rt.wrap("run_sql", rt.call("run_sql", args))
             if edited:
                 out = f"사용자가 SQL을 고쳐 승인했다. 실행한 SQL: {g.sql}\n" + out
@@ -223,6 +223,7 @@ class SqlAgentService:
 def timeline(s: AgentState):
     """화면용 대화·단계 목록. 입력 배열에서 도구 호출과 결과를 짝지어 만든다."""
     outs = {m["call_id"]: m["output"] for m in s.messages if m.get("type") == "function_call_output"}
+    edited = {e["call_id"]: e["args"].get("sql") for e in s.events if e.get("edited") and e.get("call_id")}
     items = [{"kind": "question", "text": s.question}]
     turn_of, n = {}, 0
     for t in s.trace:
@@ -242,7 +243,8 @@ def timeline(s: AgentState):
         items.append({"kind": "tool", "name": m["name"], "call_id": m["call_id"], "args": args,
                       "turn": turn_of.get(i), "grade": grade_of(m["name"]),
                       "output": None if out is None else _strip(out)[:1200],
-                      "error": bool(out and out.startswith("error")), "pending": out is None})
+                      "error": bool(out and out.startswith("error")), "pending": out is None,
+                      "edited_sql": edited.get(m["call_id"])})
     if s.answer:
         items.append({"kind": "answer", "text": s.answer, "stop_reason": s.stop_reason})
     elif s.stop_reason and s.status == "stopped":

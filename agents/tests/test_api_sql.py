@@ -110,6 +110,11 @@ def test_edited_sql_is_rechecked():
                 json={"call_id": p["call_id"], "approved": True, "sql": edited, "version": s["version"]})
     assert ok.status_code == 200 and store.audits[-1]["edited"] is True
     assert "LIMIT 2" in store.audits[-1]["sql"]
+    # 타임라인에는 사용자가 고쳐 실제로 실행한 SQL이 보인다
+    run_item = next(t for t in ok.json()["timeline"] if t.get("name") == "run_sql")
+    assert "LIMIT 2" in run_item["edited_sql"]
+    plain = next(t for t in ok.json()["timeline"] if t.get("name") == "dry_run_sql")
+    assert plain["edited_sql"] is None
 
 
 def test_live_mode_requires_key():

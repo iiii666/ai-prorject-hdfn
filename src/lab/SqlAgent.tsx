@@ -282,8 +282,10 @@ function AskCard({
 
 function Step({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
-  const arg =
-    typeof item.args.sql === "string"
+  // 사용자가 고쳐 승인했다면 실제로 실행한 SQL을 보여 준다.
+  const arg = item.edited_sql
+    ? item.edited_sql
+    : typeof item.args.sql === "string"
       ? item.args.sql
       : Object.values(item.args).map(String).join(", ");
   return (
@@ -291,7 +293,10 @@ function Step({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
       <button className="lab-step-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className="lab-step-turn">{item.turn ?? "·"}</span>
         <code>{item.name}</code>
-        <span className="lab-grade">{item.grade}</span>
+        <span className="lab-grade">
+          {item.grade}
+          {item.edited_sql ? " · 수정 승인" : ""}
+        </span>
         <span className="lab-step-arg">{arg}</span>
         <span className="lab-step-state">
           {item.pending ? "대기" : item.error ? "오류" : "완료"}

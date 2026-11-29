@@ -70,6 +70,7 @@ export type TimelineItem =
       output: string | null;
       error: boolean;
       pending: boolean;
+      edited_sql?: string | null;
     };
 export type SqlSession = {
   id: string;
