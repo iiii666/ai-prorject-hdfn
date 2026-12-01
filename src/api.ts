@@ -161,7 +161,18 @@ export async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const r = await fetch(path, options);
+  let r: Response;
+  try {
+    r = await fetch(path, options);
+  } catch (e) {
+    // 화면이 요청을 취소한 경우는 그대로 넘긴다.
+    if ((e as Error).name === "AbortError") throw e;
+    // 서버가 꺼져 있거나 요청 중 연결이 끊기면 브라우저는 상태 코드 없이
+    // "Failed to fetch"(TypeError)만 준다. 원인과 해결 방법을 한국어로 알린다.
+    throw new Error(
+      "서버에 연결할 수 없습니다. 개발 서버(npm run dev)가 실행 중인지 확인한 뒤 페이지를 새로 고치세요. 요청 처리 중 서버가 다시 시작되었다면 한 번 더 시도하세요.",
+    );
+  }
   if (!r.ok) {
     let message = "서버 연결을 확인하세요.";
     try {

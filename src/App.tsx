@@ -1,5 +1,7 @@
 import InvestigationWorkspace from "./InvestigationWorkspace";
 import CustomAnalysis from "./CustomAnalysis";
+import SqlAgent from "./lab/SqlAgent";
+import AgentEval from "./lab/AgentEval";
 import { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
@@ -19,6 +21,8 @@ import {
   ArrowDownToLine,
   CircleHelp,
   Check,
+  Bot,
+  FlaskConical,
 } from "lucide-react";
 import { pageNames, dateAdd } from "./data";
 import type { Page, Filters } from "./data";
@@ -39,6 +43,8 @@ const icons = {
   settings: SettingsIcon,
   custom: Sparkles,
   investigator: Sparkles,
+  sqlagent: Bot,
+  agenteval: FlaskConical,
 };
 const getPage = (): Page =>
   location.hash.slice(1) === "myapps"
@@ -60,6 +66,10 @@ const descriptions: Record<Page, string> = {
   investigator:
     "조회 근거에 따라 다음 도구를 선택하고, 대화로 조사를 이어갑니다.",
   settings: "DB에 저장되는 워크스페이스 설정과 데이터 정보를 관리합니다.",
+  sqlagent:
+    "질문을 SQL로 바꾸고, 검증한 SQL을 승인한 뒤에만 읽기 전용으로 실행합니다.",
+  agenteval:
+    "태스크셋으로 결과와 궤적을 따로 채점하고 비용·지연·기준선 대비 회귀를 봅니다.",
 };
 function Dialog({
   title,
@@ -136,6 +146,8 @@ export default function App() {
     "settings",
     "custom",
     "investigator",
+    "sqlagent",
+    "agenteval",
   ].includes(page);
   useEffect(() => {
     const controller = new AbortController();
@@ -269,6 +281,9 @@ export default function App() {
             return (
               <div key={p}>
                 {i === 1 && <div className="nav-label">비즈니스 분석</div>}
+                {p === "sqlagent" && (
+                  <div className="nav-label">AI 에이전트 랩</div>
+                )}
                 {p === "catalog" && (
                   <div className="nav-label">데이터 관리</div>
                 )}
@@ -574,6 +589,8 @@ export default function App() {
           {page === "investigator" && (
             <InvestigationWorkspace bootstrap={bootstrap} />
           )}
+          {page === "sqlagent" && <SqlAgent />}
+          {page === "agenteval" && <AgentEval />}
           {page === "settings" && (
             <SettingsPage
               bootstrap={bootstrap}
