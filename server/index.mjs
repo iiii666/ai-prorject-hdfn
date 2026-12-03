@@ -1,3 +1,4 @@
+import { salesInsights } from "./sales-insights.mjs";
 import { initializeInvestigations } from "./investigation-store.mjs";
 import { investigationApi } from "./investigation-api.mjs";
 import { initializeApps } from "./app-store.mjs";
@@ -119,6 +120,17 @@ export const server = createServer(async (req, res) => {
       return json(res, await bootstrap());
     if (p === "/api/analytics" && req.method === "GET")
       return json(res, await analytics(await filters(url.searchParams)));
+    if (p === "/api/sales-insights" && req.method === "GET")
+      return json(res, await salesInsights(await filters(url.searchParams)));
+    if (p === "/api/sales-insights" && req.method === "POST") {
+      const allowedOrigin = process.env.APP_ORIGIN || `http://${req.headers.host}`;
+      if (
+        (req.headers.origin && req.headers.origin !== allowedOrigin) ||
+        req.headers["sec-fetch-site"] === "cross-site"
+      )
+        return json(res, { error: "같은 사이트에서만 분석을 요청할 수 있습니다." }, 403);
+      return json(res, await salesInsights(await filters(url.searchParams), url.searchParams.get("date") || ""));
+    }
     if (p === "/api/catalog" && req.method === "GET")
       return json(res, await catalog());
     if (p === "/api/orders" && req.method === "GET")

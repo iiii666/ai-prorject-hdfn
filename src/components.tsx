@@ -128,9 +128,11 @@ export function DataTable({
 export function Trend({
   data,
   app = false,
+  salesTooltip,
 }: {
   data: Analytics;
   app?: boolean;
+  salesTooltip?: (date: string) => React.ReactNode;
 }) {
   return (
     <>
@@ -194,6 +196,9 @@ export function Trend({
                 tickFormatter={(v) => `${Math.round(v / 1e4)}만`}
               />
               <Tooltip
+                content={salesTooltip && (({ active, label }) =>
+                  active && typeof label === "string" ? salesTooltip(label) : null
+                )}
                 formatter={(v, n) => [
                   money(Number(v)),
                   n === "sales" ? "매출" : "전기 매출",
