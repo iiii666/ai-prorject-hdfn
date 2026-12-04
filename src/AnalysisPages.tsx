@@ -1,3 +1,4 @@
+import SalesTrend from "./SalesTrend";
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { useApi } from "./api";
@@ -351,7 +352,7 @@ export default function AnalysisPages({
             />
           </div>
           <Panel title="일별 매출 추이">
-            <Trend data={d} />
+            <SalesTrend key={query} data={d} query={query} />
           </Panel>
           <div className="customer-grid">
             <Panel title="상품군별 매출">
