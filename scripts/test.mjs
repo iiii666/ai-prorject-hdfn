@@ -10,6 +10,7 @@ const p = spawn(
     "tests/investigation.test.mjs",
     "tests/task-investigations.test.mjs",
     "tests/task-workflow.test.mjs",
+    "tests/lab-proxy.test.mjs",
   ],
   {
     stdio: "inherit",

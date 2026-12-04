@@ -4,6 +4,7 @@ import { investigationApi } from "./investigation-api.mjs";
 import { initializeApps } from "./app-store.mjs";
 import { startAgentScheduler } from "./metric-agents.mjs";
 import { workspaceApi } from "./workspace-api.mjs";
+import { proxyLab, labWriteAllowed } from "./lab-proxy.mjs";
 import "./config.mjs";
 import { customAnalysis, customStatus, AnalysisError } from "./custom.mjs";
 import { createServer } from "node:http";
@@ -43,6 +44,11 @@ export const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
     const p = url.pathname;
+    if (p === "/api/lab" || p.startsWith("/api/lab/")) {
+      if (!labWriteAllowed(req))
+        return json(res, { error: "같은 사이트에서만 변경할 수 있습니다." }, 403);
+      return await proxyLab(req, res);
+    }
     if (
       p.startsWith("/api/my-apps") ||
       p.startsWith("/api/metric-agents") ||

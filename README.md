@@ -12,6 +12,22 @@ React + TypeScript 화면, Node.js API, **PostgreSQL**로 구성합니다. 기�
 
 시연 이력 9건은 **맡긴 업무 → 전체 활동 기록 찾아보기 → 시연 이력 준비 / 불러오기**, 또는 `npm run db:demo`로 준비합니다. [과거 재현 이력 안내](docs/agent-history-demo.md)
 
+## AI 에이전트 랩 (SQL 에이전트 · 에이전트 평가)
+
+왼쪽 **AI 에이전트 랩**에는 Python 에이전트 서비스(`agents/`, FastAPI :3002)를 쓰는 탭 두 개가 있습니다. Node API는 `/api/lab/*`를 이 서비스로 프록시만 합니다.
+
+- **SQL 에이전트**: 자연어 질문 → 스키마 탐색 → SQL 작성·검증 → **사용자 승인 후 실행**. SQL은 PII를 뺀 `lab` 스키마 뷰만, `lab_reader` 역할의 읽기 전용 트랜잭션에서 실행합니다.
+- **에이전트 평가**: 태스크셋으로 결과와 궤적을 따로 채점하고 비용·지연·기준선 대비 회귀를 보여줍니다.
+
+```bash
+uv python install 3.12          # 처음 한 번
+cd agents && uv sync            # 의존성 설치
+npm run dev                     # Node API·Vite와 함께 에이전트 서비스도 실행 (uv가 없으면 경고만 출력)
+cd agents && uv run pytest      # 에이전트 테스트
+```
+
+에이전트 서비스만 따로 띄우려면 `cd agents && uv run python -m agents`를 실행합니다. 서비스가 꺼져 있어도 기존 탭은 정상 동작하고 랩 탭에만 안내가 표시됩니다. OpenAI 키가 없으면 **샘플 시연 · 규칙 기반** 모드만 사용할 수 있습니다. 설계와 작업 목록: [PLAN](docs/agent-lab/PLAN.md) · [TASKS](docs/agent-lab/TASKS.md)
+
 ## 기존 프로젝트 업데이트 (MySQL/Docker에서 이전)
 
 실행 중인 서버를 `Ctrl+C`로 종료한 뒤 VS Code 터미널에서 실행하세요. Docker와 `npm run db:up`은 더 이상 필요하지 않습니다.
