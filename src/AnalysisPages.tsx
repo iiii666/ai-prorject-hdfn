@@ -1,3 +1,4 @@
+import AppReplay from "./AppReplay";
 import SalesTrend from "./SalesTrend";
 import { useState } from "react";
 import { Search } from "lucide-react";
@@ -484,6 +485,7 @@ export default function AnalysisPages({
               ))}
             </div>
           </Panel>
+          {d.range.channel !== "오프라인" && <AppReplay key={query} query={query} />}
         </>
       )}
       {page === "budget" && (
