@@ -126,6 +126,10 @@ export const lab = {
   sessions: () =>
     request<{ sessions: SessionSummary[] }>("/api/lab/sql/sessions"),
   session: (id: string) => request<SqlSession>(`/api/lab/sql/sessions/${id}`),
+  remove: (id: string) =>
+    request<{ deleted: string }>(`/api/lab/sql/sessions/${id}`, {
+      method: "DELETE",
+    }),
   create: (question: string, mode: string) =>
     post<SqlSession>("/api/lab/sql/sessions", { question, mode }),
   step: (s: SqlSession) =>

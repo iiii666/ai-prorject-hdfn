@@ -183,3 +183,13 @@ def test_demo_mode_runs_representative_questions_to_completion(q, result, word):
     assert s["cost_usd"] == 0 and s["tokens"] > 0
     kinds = [x["kind"] for x in s["timeline"]]
     assert kinds[0] == "question" and kinds[-1] == "answer" and "tool" in kinds
+
+
+def test_delete_session_removes_it_and_404s_after():
+    c, store, db = client()
+    s = start(c, "점포별 매출 합계를 알려줘")
+    assert c.delete(f"/lab/sql/sessions/{s['id']}").json() == {"deleted": s["id"]}
+    assert c.get(f"/lab/sql/sessions/{s['id']}").status_code == 404
+    assert all(x["id"] != s["id"] for x in c.get("/lab/sql/sessions").json()["sessions"])
+    assert c.delete(f"/lab/sql/sessions/{s['id']}").status_code == 404
+    assert c.delete("/lab/sql/sessions/not-a-uuid").status_code == 404

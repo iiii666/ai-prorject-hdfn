@@ -18,6 +18,7 @@ import {
   Save,
   ShieldCheck,
   Timer,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -293,6 +294,20 @@ export default function SqlAgent() {
     if (health?.database === "ok") refreshLists();
   }, [health, refreshLists]);
 
+  function removeSession(s: SessionSummary) {
+    if (!window.confirm(`이 세션을 삭제할까요?\n\n"${s.question}"\n\n삭제하면 되돌릴 수 없습니다.`)) return;
+    lab
+      .remove(s.id)
+      .then(() => {
+        setSessions((list) => list.filter((x) => x.id !== s.id));
+        if (session?.id === s.id) {
+          setSession(null);
+          setLastMs(null);
+        }
+      })
+      .catch((e) => setError(e.message));
+  }
+
   async function drive(start: Promise<SqlSession>) {
     const t0 = performance.now();
     setBusy(true);
@@ -365,7 +380,7 @@ export default function SqlAgent() {
       <div className="lab-layout">
         <aside className="lab-side">
           <h3>이전 세션</h3>
-          <ul className="lab-list">
+          <ul className="lab-list lab-list-scroll">
             {sessions.length === 0 && <li className="lab-empty">아직 없습니다.</li>}
             {sessions
               .map((s) =>
@@ -374,7 +389,7 @@ export default function SqlAgent() {
                   : s,
               )
               .map((s) => (
-              <li key={s.id}>
+              <li key={s.id} className="lab-session-item">
                 <button
                   className={session?.id === s.id ? "active" : ""}
                   onClick={() => {
@@ -387,11 +402,21 @@ export default function SqlAgent() {
                     {s.stop_reason || STATUS_TEXT[s.status]}
                   </small>
                 </button>
+                <button
+                  type="button"
+                  className="lab-del"
+                  aria-label={`세션 삭제: ${s.question}`}
+                  title="삭제"
+                  disabled={busy && session?.id === s.id}
+                  onClick={() => removeSession(s)}
+                >
+                  <Trash2 size={13} />
+                </button>
               </li>
             ))}
           </ul>
           <h3>저장한 쿼리</h3>
-          <ul className="lab-list">
+          <ul className="lab-list lab-list-scroll">
             {saved.length === 0 && <li className="lab-empty">결과 화면에서 저장할 수 있습니다.</li>}
             {saved.map((q) => (
               <li key={q.id}>

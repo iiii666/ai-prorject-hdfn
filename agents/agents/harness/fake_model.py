@@ -95,6 +95,15 @@ SALES_SQL = ("SELECT s.name AS store, SUM(p.amount) AS sales FROM lab.v_orders o
              "JOIN lab.v_payments p ON p.order_id = o.id JOIN lab.v_stores s ON s.id = o.store_id "
              "WHERE o.status = 'completed' GROUP BY s.name ORDER BY sales DESC")
 SCENARIOS = [
+    # 더 구체적인 조합(등급+점포+매출)이 "점포별 매출"보다 먼저 매칭되어야 한다.
+    {"keys": ("등급", "점포", "매출"), "view": "v_payments", "label": "고객 등급별·점포별 매출",
+     "sql": "SELECT c.grade AS grade, s.name AS store, SUM(p.amount) AS sales FROM lab.v_orders o "
+            "JOIN lab.v_payments p ON p.order_id = o.id JOIN lab.v_customers c ON c.id = o.customer_id "
+            "JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' "
+            "GROUP BY c.grade, s.name ORDER BY s.name, sales DESC",
+     "answer": "고객 등급별·점포별 완료 주문 매출 합계입니다.\n{detail}\n"
+               "등급·점포 조합 {n}개 결과는 표에서도 확인하세요.",
+     "detail": "grade_store"},
     {"keys": ("월별",), "alt": ("추이",), "view": "v_orders", "label": "월별 매출 추이",
      "sql": "SELECT LEFT(o.ordered_at, 7) AS month, SUM(p.amount) AS sales FROM lab.v_orders o "
             "JOIN lab.v_payments p ON p.order_id = o.id WHERE o.status = 'completed' "
@@ -176,5 +185,12 @@ class DemoModel:
         if not rows:
             return "데이터 없음: 조건에 맞는 결과가 없습니다."
         r = rows[0]
+        detail = ""
+        if sc.get("detail") == "grade_store":
+            # 점포별로 묶어 모든 행을 설명한다. 결과에 있는 수치만 쓴다(출력 게이트).
+            by_store = {}
+            for grade, store, sales in rows:
+                by_store.setdefault(store, []).append(f"{grade} {_fmt(sales)}원")
+            detail = "\n".join(f"- {store}: " + ", ".join(parts) for store, parts in by_store.items())
         return sc["answer"].format(r0=r[0], v0=_fmt(r[1]), v1=_fmt(r[2]) if len(r) > 2 else "",
-                                   n=data.get("row_count", len(rows)))
+                                   n=data.get("row_count", len(rows)), detail=detail)

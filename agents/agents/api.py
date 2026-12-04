@@ -106,6 +106,13 @@ def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None) -> 
     def get_session(sid: str):
         return call(need(sql).view, sid)
 
+    @app.delete("/lab/sql/sessions/{sid}")
+    def delete_session(sid: str):
+        svc = need(sql)
+        call(svc.store.load_session, sid)  # 없으면 404
+        svc.store.delete_session(sid)
+        return {"deleted": sid}
+
     @app.post("/lab/sql/sessions/{sid}/step")
     def step(sid: str, body: StepBody):
         return call(need(sql).step, sid, body.version)
