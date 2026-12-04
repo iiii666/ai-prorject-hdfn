@@ -9,7 +9,6 @@ export type Page =
   | "lineage"
   | "settings"
   | "custom"
-  | "investigator"
   | "sqlagent"
   | "agenteval";
 export const pageNames: Record<Page, string> = {
@@ -20,7 +19,6 @@ export const pageNames: Record<Page, string> = {
   app: "앱 이용 현황",
   budget: "예산·실적",
   custom: "커스텀 분석",
-  investigator: "AI 조사 에이전트",
   sqlagent: "SQL 에이전트",
   agenteval: "에이전트 평가",
   catalog: "데이터 카탈로그",

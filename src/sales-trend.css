@@ -1,0 +1,99 @@
+.sales-insight-tooltip {
+  width: min(390px, 78vw);
+  padding: 12px 14px;
+  background: #fff;
+  color: #192741;
+  border: 1px solid #dae3f0;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px #19274126;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sales-insight-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #53627d;
+}
+.sales-insight-heading span,
+.sales-insight-ai {
+  color: #234ca8;
+  font-weight: 700;
+}
+.sales-insight-tooltip > strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 19px;
+}
+.sales-insight-change {
+  color: #53627d;
+}
+.sales-insight-tooltip p {
+  margin: 8px 0 0;
+}
+.sales-insight-tooltip dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid #e8edf5;
+}
+.sales-insight-tooltip dt {
+  color: #53627d;
+}
+.sales-insight-tooltip dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sales-insight-summary {
+  min-height: 18px;
+}
+.sales-insight-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 2px solid #dbe7fc;
+  border-top-color: #234ca8;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: sales-insight-spin 0.8s linear infinite;
+}
+@keyframes sales-insight-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sales-insight-spinner { animation: none; }
+}
+.sales-insight-evidence {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.sales-insight-evidence caption {
+  margin-bottom: 4px;
+  text-align: left;
+  font-weight: 700;
+}
+.sales-insight-evidence th,
+.sales-insight-evidence td {
+  padding: 4px;
+  text-align: right;
+  border-bottom: 1px solid #e8edf5;
+  white-space: nowrap;
+}
+.sales-insight-evidence th:first-child {
+  text-align: left;
+}
+.sales-insight-evidence thead th {
+  color: #53627d;
+  font-size: 11px;
+}
+@media (max-width: 460px) {
+  .sales-insight-evidence th,
+  .sales-insight-evidence td {
+    padding-inline: 2px;
+    font-size: 10px;
+  }
+}
