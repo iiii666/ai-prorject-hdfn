@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from ..sql_agent import BadRequest, TooMany
+from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 
 
@@ -25,6 +25,8 @@ def mount(app: FastAPI, svc, ApiError):
             raise ApiError(404, "평가 실행을 찾을 수 없다.")
         except TooMany as e:
             raise ApiError(429, str(e))
+        except Forbidden as e:
+            raise ApiError(403, str(e))
 
     @app.get("/lab/eval/tasksets")
     def tasksets():

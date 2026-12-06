@@ -18,6 +18,8 @@ class AgentState:
     status: str = "running"
     stop_reason: str | None = None
     answer: str | None = None
+    answer_warning: str | None = None
+    policy_version: int = 0
     trace: list = field(default_factory=list)
     events: list = field(default_factory=list)
     results: list = field(default_factory=list)     # run_sql 결과 id(오프로딩)
@@ -25,7 +27,7 @@ class AgentState:
 
     @classmethod
     def new(cls, question, sid=None):
-        return cls(id=sid or str(uuid.uuid4()), question=question,
+        return cls(id=sid or str(uuid.uuid4()), question=question, policy_version=1,
                    messages=[{"role": "user", "content": question}])
 
     def stop(self, why, seconds, answer=None):

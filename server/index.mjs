@@ -5,7 +5,7 @@ import { investigationApi } from "./investigation-api.mjs";
 import { initializeApps } from "./app-store.mjs";
 import { startAgentScheduler } from "./metric-agents.mjs";
 import { workspaceApi } from "./workspace-api.mjs";
-import { proxyLab, labWriteAllowed } from "./lab-proxy.mjs";
+import { proxyLab, labWriteAllowed, labPrincipal, labSharedReady } from "./lab-proxy.mjs";
 import "./config.mjs";
 import { customAnalysis, customStatus, AnalysisError } from "./custom.mjs";
 import { createServer } from "node:http";
@@ -22,6 +22,8 @@ import {
   orderList,
 } from "./analytics.mjs";
 const dist = resolve(fileURLToPath(new URL("../dist/", import.meta.url)));
+const labAuthMode = (process.env.LAB_AUTH_MODE || "local").toLowerCase();
+if (!["local", "shared"].includes(labAuthMode)) throw new Error("LAB_AUTH_MODE는 local 또는 shared여야 합니다.");
 const json = (res, data, status = 200) => {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -45,10 +47,24 @@ export const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
     const p = url.pathname;
+    const shared = labAuthMode === "shared";
+    if (p === "/api/auth/status" && req.method === "GET") {
+      const principal = shared ? await labPrincipal(req) : null;
+      return json(res, { auth_required: shared, authenticated: !shared || !!principal,
+                         username: principal?.username || null, role: principal?.role || null });
+    }
     if (p === "/api/lab" || p.startsWith("/api/lab/")) {
+      if (shared && !await labSharedReady())
+        return json(res, { error: "에이전트 서비스의 공유 인증 설정을 확인할 수 없습니다." }, 503);
       if (!labWriteAllowed(req))
         return json(res, { error: "같은 사이트에서만 변경할 수 있습니다." }, 403);
       return await proxyLab(req, res);
+    }
+    if (shared && p.startsWith("/api/")) {
+      const principal = await labPrincipal(req);
+      if (!principal) return json(res, { error: "로그인이 필요합니다." }, 401);
+      if (principal.role !== "admin") return json(res, { error: "관리자 권한이 필요합니다." }, 403);
+      if (!labWriteAllowed(req)) return json(res, { error: "같은 사이트에서만 변경할 수 있습니다." }, 403);
     }
     if (
       p.startsWith("/api/my-apps") ||

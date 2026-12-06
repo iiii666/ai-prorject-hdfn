@@ -9,6 +9,9 @@ export type LabHealth = {
   openai_key: boolean;
   modes: ("demo" | "live")[];
   cost_limit_usd: number;
+  auth_required?: boolean;
+  authenticated?: boolean;
+  role?: "admin" | "user" | null;
 };
 export type LabEvent = {
   turn?: number;
@@ -32,6 +35,11 @@ export type TraceTurn = {
   model?: string;
   events: LabEvent[];
 };
+export type IntentCheck = {
+  version: string;
+  status: "not_checked" | "matched" | "review";
+  checks: { condition: string; status: "matched" | "review"; reason: string }[];
+};
 export type Pending = {
   call_id: string;
   name: string;
@@ -43,9 +51,12 @@ export type Pending = {
   };
   check?: {
     ok: boolean;
+    sql?: string;
+    privacy_applied?: boolean;
     reason?: string;
     estimated_cost?: number;
     estimated_rows?: number;
+    intent_check?: IntentCheck;
   };
 };
 export type Cell = string | number | null;
@@ -55,6 +66,10 @@ export type LabResult = {
   columns: string[];
   rows: Cell[][];
   truncated: boolean;
+  privacy_filtered?: boolean;
+  privacy_cached?: boolean;
+  privacy_cached_at?: string | null;
+  intent_check?: IntentCheck;
 };
 export type TimelineItem =
   | { kind: "question"; text: string }
@@ -79,6 +94,7 @@ export type SqlSession = {
   status: "running" | "done" | "needs_approval" | "needs_input" | "stopped";
   stop_reason: string | null;
   answer: string | null;
+  answer_warning?: string | null;
   held: string[];
   pending: Pending[];
   turns: number;
@@ -123,6 +139,8 @@ export const post = <T>(path: string, body: unknown) =>
 
 export const lab = {
   health: () => request<LabHealth>("/api/lab/health"),
+  login: (username: string, password: string) => post<{ authenticated: boolean }>("/api/lab/auth/login", { username, password }),
+  logout: () => post<{ authenticated: boolean }>("/api/lab/auth/logout", {}),
   sessions: () =>
     request<{ sessions: SessionSummary[] }>("/api/lab/sql/sessions"),
   session: (id: string) => request<SqlSession>(`/api/lab/sql/sessions/${id}`),
@@ -179,6 +197,7 @@ export type EvalConfig = {
   model: string;
   effort: string;
   max_turns: number;
+  selection_key?: string;
 };
 export type Summary = {
   n: number;
@@ -201,6 +220,7 @@ export type Summary = {
     labels: Record<string, number>;
   };
   judge_agreement?: number | null;
+  gold_hash?: string;
 };
 export type EvalRow = {
   task_id: string;
@@ -250,6 +270,7 @@ export type EvalRun = {
 export type EvalRunDetail = EvalRun & {
   results: EvalRow[];
   baseline_id: string | null;
+  comparison_warning?: string | null;
   regression: {
     failed: string[];
     flipped: Flip[];

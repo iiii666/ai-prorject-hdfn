@@ -119,6 +119,7 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
           {" · "}뒤집힌 문항 {run.regression.flipped.length}개
         </p>
       )}
+      {run.comparison_warning && <p className="lab-regress bad" role="status">{run.comparison_warning}</p>}
     </section>
   );
 }
@@ -130,7 +131,9 @@ function Charts({ run, runs }: { run: EvalRunDetail; runs: EvalRun[] }) {
     value: run.summary?.quadrants?.[name] ?? 0,
   }));
   const trend = runs
-    .filter((r) => r.status === "done" && r.summary && r.taskset === run.taskset && r.mode === run.mode)
+    .filter((r) => r.status === "done" && r.summary && r.taskset === run.taskset && r.mode === run.mode &&
+      !!run.config.selection_key && r.config.selection_key === run.config.selection_key &&
+      !!run.summary?.gold_hash && r.summary.gold_hash === run.summary.gold_hash)
     .reverse()
     .map((r, i) => ({
       name: `${i + 1}·${r.config_hash}`,
@@ -403,7 +406,7 @@ export default function AgentEval() {
       setBusy(false);
     }
   };
-  const base = run ? runs.find((r) => r.is_baseline && r.taskset === run.taskset && r.mode === run.mode) || null : null;
+  const base = run && !run.comparison_warning ? runs.find((r) => r.id === run.baseline_id) || null : null;
   const set = (k: keyof typeof form, v: string | number) => {
     setForm({ ...form, [k]: v });
     setEstimate(null);
@@ -563,7 +566,7 @@ export default function AgentEval() {
                 </button>
               </>
             )}
-            {run.status === "done" && !run.is_baseline && (
+            {run.status === "done" && !run.is_baseline && (!health.auth_required || health.role === "admin") && (
               <button
                 className="outline"
                 onClick={() =>

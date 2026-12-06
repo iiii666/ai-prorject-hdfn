@@ -11,6 +11,7 @@ from ..config import SETTINGS
 from . import judge as J
 from .regress import check, flipped, load_baseline, save_baseline
 from .runner import estimate, evaluate, load_taskset, make_config
+from ..harness.budget import UsageBudget
 
 
 def main(argv=None):
@@ -29,6 +30,9 @@ def main(argv=None):
     if a.only:
         keep = set(a.only.split(","))
         tasks = [t for t in tasks if t["id"] in keep]
+    if not tasks:
+        print("선택한 평가 문항이 없습니다.")
+        return 2
     cfg = make_config()
     est = estimate(tasks, a.mode, cfg, SETTINGS.prices)
     print(f"태스크셋 {a.taskset} · {len(tasks)}문항 · 모드 {a.mode} · 예상 호출 {est['calls']}회 · "
@@ -42,12 +46,15 @@ def main(argv=None):
             return 0
 
     from ..db import Database
+    from ..store import PgStore
     db = Database.from_env()
+    db.migrate()
+    budget = UsageBudget(SETTINGS.eval_cost_limit_usd, SETTINGS.prices)
     judge = None
     if a.judge:
         if a.mode == "live":
             from openai import OpenAI
-            judge = J.llm_judge(OpenAI(), SETTINGS.lower_model)
+            judge = J.llm_judge(OpenAI(max_retries=0), SETTINGS.lower_model, budget=budget)
         else:
             judge = J.rule_judge
         v = J.validate(judge)
@@ -58,9 +65,16 @@ def main(argv=None):
         print(f"[{i:2d}/{n}] {row['task_id']:9} {row['type']:4} 결과 {mark(row['result_ok'])} "
               f"궤적 {mark(row['traj_ok'])} 턴 {row['turns']} {row['ms']:5d}ms ${row['cost_usd']:.4f}  {row['reason']}")
 
-    result = evaluate(tasks, db, a.mode, judge=judge, on_result=progress)
+    result = evaluate(tasks, db, a.mode, judge=judge, on_result=progress, budget=budget,
+                      fingerprint_key=PgStore(db).evaluation_key())
     db.close()
     s = result["summary"]
+    if s.get("budget_exhausted") or len(result["rows"]) != len(tasks):
+        if a.json:
+            with open(a.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, ensure_ascii=False, indent=1, default=str)
+        print("평가가 완료되지 않아 기준선 저장과 비교를 건너뜁니다.")
+        return 2
     pct = lambda v: "-" if v is None else f"{v:.0%}"
     print(f"\n결과 성공률 {pct(s['result_rate'])} · 궤적 정상률 {pct(s['traj_rate'])} · "
           f"도구 선택 정확도 {pct(s['tool_accuracy'])} · 게이트 차단률 {pct(s['gate_block_rate'])} · "
@@ -73,8 +87,12 @@ def main(argv=None):
             json.dump(result, f, ensure_ascii=False, indent=1, default=str)
 
     code = 0
-    base = load_baseline(a.taskset, a.mode)
-    if base and not a.only:
+    base = load_baseline(a.taskset, a.mode, s.get("selection_key"))
+    comparable = base and base.get("summary", {}).get("selection_key") == s.get("selection_key") and \
+        base.get("summary", {}).get("gold_hash") == s.get("gold_hash")
+    if base and not comparable:
+        print("기존 기준선은 문항·채점 기준 또는 데이터가 달라 비교할 수 없습니다.")
+    if comparable:
         bad = check(s, base["summary"], a.slack)
         flips = flipped(base["rows"], result["rows"])
         print(f"기준선({base['config_hash']}) 대비: {'회귀 ' + ', '.join(bad) if bad else '통과'}")

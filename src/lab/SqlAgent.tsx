@@ -76,8 +76,12 @@ function ResultView({ result }: { result: LabResult }) {
   const value = result.columns.findIndex(
     (_, i) => i !== label && result.rows.every((r) => isNum(r[i]) || r[i] === null),
   );
+  // Numeric strings preserve precision that JavaScript charts cannot represent safely.
+  const hasPreciseNumeric = result.rows.some((r) =>
+    r.some((v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v)),
+  );
   const chartable =
-    label >= 0 && value >= 0 && result.rows.length > 1 && result.rows.length <= 40;
+    !hasPreciseNumeric && label >= 0 && value >= 0 && result.rows.length > 1 && result.rows.length <= 40;
   const data = chartable
     ? [...result.rows]
         .map((r) => ({ name: String(r[label]), value: Number(r[value]) }))
@@ -87,6 +91,16 @@ function ResultView({ result }: { result: LabResult }) {
     : [];
   return (
     <div className="lab-result">
+      {result.intent_check?.status === "review" && (
+        <p className="lab-held-note" role="status">
+          질문 조건 확인 필요: {result.intent_check.checks.filter((c) => c.status === "review").map((c) => c.reason).join(" ")}
+        </p>
+      )}
+      {result.privacy_cached && (
+        <p className="lab-note" role="status">
+          반복 조회 보호를 위해 이전 결과를 표시합니다. 조회 시각: {result.privacy_cached_at ? new Date(result.privacy_cached_at).toLocaleString("ko-KR") : "알 수 없음"}
+        </p>
+      )}
       {chartable && (
         <div className="lab-chart" aria-label="결과 차트">
           <ResponsiveContainer width="100%" height={190}>
@@ -135,6 +149,7 @@ function ResultView({ result }: { result: LabResult }) {
         {result.rows.length}행
         {result.rows.length > 100 ? " 중 앞 100행 표시" : ""}
         {result.truncated ? " · 500행 상한으로 잘림" : ""}
+        {result.privacy_filtered ? " · 고객 5명 미만인 그룹 제외" : ""}
       </p>
     </div>
   );
@@ -193,7 +208,7 @@ function SqlCard({
           spellCheck={false}
         />
       ) : (
-        <pre className="lab-sql">{pending.args.sql}</pre>
+        <pre className="lab-sql">{c?.sql || pending.args.sql}</pre>
       )}
       <p className={`lab-check ${c?.ok ? "ok" : "bad"}`}>
         {c
@@ -202,9 +217,17 @@ function SqlCard({
             : `검사 실패: ${c.reason}`
           : "검사 정보 없음"}
       </p>
+      {c?.intent_check?.status === "review" && (
+        <p className="lab-held-note" role="status">
+          원본 SQL의 질문 조건 확인 필요: {c.intent_check.checks.filter((item) => item.status === "review").map((item) => item.reason).join(" ")}
+        </p>
+      )}
+      {editing && <p className="lab-note">수정한 SQL의 질문 조건은 실행 후 다시 확인합니다.</p>}
       <p className="lab-note">
         lab_reader 역할 · 읽기 전용 트랜잭션 · 5초 제한 · 최대 500행으로
         실행합니다.
+        {c?.privacy_applied && " 고객 5명 미만인 그룹은 제외합니다."}
+        {" 질문 조건은 일부 표현만 자동 확인하므로 SQL을 함께 검토해 주세요."}
       </p>
       <div className="lab-actions">
         <button
@@ -535,6 +558,7 @@ export default function SqlAgent() {
                 <span className={`lab-stop ${stopTone(session.stop_reason)}`}>{session.stop_reason}</span>
               </div>
               <Answer text={session.answer} held={session.held} />
+              {session.answer_warning && <p className="lab-held-note">검증 필요: {session.answer_warning}</p>}
               <p className="lab-answer-time" aria-label="답변 소요 시간">
                 <Timer size={12} /> 에이전트 처리 시간{" "}
                 {seconds(session.trace.reduce((a, t) => a + t.ms + (t.tool_ms || 0), 0))}
