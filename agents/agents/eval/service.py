@@ -66,7 +66,7 @@ class EvalService:
             if any(t.is_alive() for t in self.threads.values()):
                 raise TooMany("평가는 서버당 한 번에 1건만 실행한다. 진행 중인 실행이 끝난 뒤 다시 시도한다.")
             saved_config = {k: cfg[k] for k in ("instructions", "model", "effort", "max_turns", "judge_model",
-                            "judge_instructions_hash", "grading_version")}
+                            "judge_instructions_hash", "grading_version", "dataset")}
             saved_config.update(selection_key=key, case_ids=sorted(t["id"] for t in tasks))
             run_id = self.store.create_run(taskset, mode, saved_config, config_hash(cfg, mode),
                                            {"done": 0, "total": len(tasks)}, worker_id=self.worker_id)

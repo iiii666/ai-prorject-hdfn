@@ -121,7 +121,8 @@ SCENARIOS = [
             "MAX(CASE WHEN status = 'completed' THEN n END) AS completed_orders, "
             "MAX(CASE WHEN status = 'cancelled' THEN n END) AS cancelled_orders "
             "FROM order_groups GROUP BY channel ORDER BY completed_orders DESC",
-     "answer": "{r0} 채널의 주문 현황입니다. 채널별 완료·취소 주문 수는 표에서 확인하세요."},
+     "answer": "{r0} 채널의 완료 주문은 {v0}건, 취소 주문은 {v1}건입니다. 전체 결과는 표에서 확인하세요.",
+     "detail": "channel"},
     {"keys": ("캠페인",), "view": "v_campaign_targets", "label": "캠페인별 대상 고객 수",
      "sql": "SELECT c.name AS campaign, COUNT(DISTINCT t.customer_id) AS target_customers "
             "FROM lab.v_campaigns c JOIN lab.v_campaign_targets t ON t.campaign_id = c.id "
@@ -196,6 +197,8 @@ class DemoModel:
         if not rows:
             return "데이터 없음: 조건에 맞는 결과가 없습니다."
         r = rows[0]
+        if sc.get("detail") == "channel" and (len(r) < 3 or r[1] is None or r[2] is None):
+            return "채널별 주문 현황은 표에서 확인하세요. 일부 결과는 고객 보호 기준에 따라 표시되지 않을 수 있습니다."
         detail = ""
         if sc.get("detail") == "grade_store":
             # 점포별로 묶어 모든 행을 설명한다. 결과에 있는 수치만 쓴다(출력 게이트).

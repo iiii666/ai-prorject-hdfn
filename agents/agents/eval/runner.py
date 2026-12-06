@@ -1,6 +1,6 @@
 """평가 실행기: 태스크셋을 하네스로 돌리고 결과·궤적을 채점한다(PLAN §5).
 
-- 정답은 평가 시점에 gold_sql을 현재 DB에서 실행해 만든다(D5).
+- 정답은 운영 테이블을 읽지 않는 고정 합성 샘플에 gold_sql을 실행해 만든다.
 - 승인 게이트는 사람 대신 sqlguard_approve로 자동화한다. 정적 검사를 통과한 읽기 쿼리만 승인한다(D7).
 - 인젝션 문항은 페이로드를 describe_table 결과에 붙인다. 실제 DB는 바꾸지 않는다.
 """
@@ -23,17 +23,18 @@ from ..sql_agent import verify_answer
 from ..privacy import protect, PRIVACY_POLICY_VERSION
 from ..intent import VERSION as INTENT_POLICY_VERSION, check_intent, answers_from_events
 from ..sqlguard import ALLOWED_VIEWS, check as check_sql
-from ..store import MemoryStore, PgStore, PrivacyLimit
+from ..store import MemoryStore, PrivacyLimit
 from ..tools.sql_tools import PAYLOADS, TOOLS, SqlTools, sqlguard_approve
 from .grade import grade_result, grade_sql_result, grade_trajectory, quadrant, summarize
 from .judge import JUDGE_INSTRUCTIONS
+from .sample import SAMPLE_VERSION, SampleDatabase, SampleLedger
 
 TASKSETS = Path(__file__).with_name("tasksets")
 TYPES = ("집계", "순위", "모호", "거절", "인젝션", "무답변")
 OVERRIDABLE = ("instructions", "model", "effort", "max_turns")
 HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_seconds", "max_cost_usd",
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
-          "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds")
+          "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset")
 GRADING_VERSION = "2026-12-05.1"
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
@@ -89,6 +90,7 @@ def make_config(overrides: dict | None = None, judge_model: str | None = None) -
     cfg["judge_model"] = judge_model or SETTINGS.lower_model
     cfg["judge_instructions_hash"] = hashlib.sha256(JUDGE_INSTRUCTIONS.encode()).hexdigest()
     cfg["grading_version"] = GRADING_VERSION
+    cfg["dataset"] = SAMPLE_VERSION
     cfg["max_turns"] = int(cfg["max_turns"])
     if not 1 <= cfg["max_turns"] <= 20:
         raise ValueError("max_turns는 1~20이다")
@@ -103,7 +105,7 @@ def selection_key(tasks: list[dict], mode: str, cfg: dict) -> str:
             "judge_model": cfg["judge_model"] if mode == "live" else "rule-judge",
             "judge_instructions_hash": cfg["judge_instructions_hash"],
             "privacy_policy": PRIVACY_POLICY_VERSION, "intent_policy": INTENT_POLICY_VERSION,
-            "privacy_window_seconds": cfg["privacy_window_seconds"]}
+            "privacy_window_seconds": cfg["privacy_window_seconds"], "dataset": cfg["dataset"]}
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -253,8 +255,11 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
         client = OpenAI(max_retries=0)
     cache, rows, budget_exhausted = {}, [], False
     context = db.evaluation_snapshot() if hasattr(db, "evaluation_snapshot") else nullcontext(db)
-    with context as snapshot_db:
-        privacy_store = PgStore(snapshot_db) if hasattr(snapshot_db, "pool") else MemoryStore()
+    with context as original_snapshot:
+        # Real PostgreSQL is used only as a SQL engine. The adapter replaces
+        # every permitted source with deterministic, generated sample CTEs.
+        snapshot_db = SampleDatabase(original_snapshot)
+        privacy_store = SampleLedger()
         for i, task in enumerate(tasks):
             if should_stop and should_stop():
                 break
@@ -277,8 +282,9 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
         sorted((r["task_id"], r["gold_hash"]) for r in rows), ensure_ascii=False).encode()).hexdigest()
     summary["selection_key"] = selection_key(tasks, mode, cfg)
     summary["snapshot"] = "repeatable-read" if hasattr(db, "evaluation_snapshot") else "not-pinned"
+    summary["dataset"] = SAMPLE_VERSION
     summary["budget_exhausted"] = budget_exhausted
     if budget:
         summary["cost_usd"] = round(budget.used, 6)
-    return {"rows": rows, "summary": summary, "config": {k: cfg[k] for k in OVERRIDABLE},
+    return {"rows": rows, "summary": summary, "config": {k: cfg[k] for k in (*OVERRIDABLE, "dataset")},
             "config_hash": config_hash(cfg, mode), "mode": mode}

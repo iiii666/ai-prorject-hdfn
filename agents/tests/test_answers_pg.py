@@ -1,5 +1,6 @@
 """답변 정확도 검증(PG): demo 질문을 끝까지 진행하고, 답의 1위 항목·숫자와 결과 표를
 에이전트와 다른 경로(원본 public 테이블, 앱 역할)로 다시 계산한 값과 대조한다."""
+import uuid
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,6 +8,7 @@ from agents.api import create_app
 from agents.config import load_settings
 from agents.sql_agent import SqlAgentService
 from agents.store import PgStore
+from agents.auth import Principal, set_principal, reset_principal
 
 pytestmark = pytest.mark.pg
 
@@ -29,16 +31,23 @@ CASES = {
 }
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def api(pg):
     # 로컬 DB에서는 6개 테스트가 1초 안에 끝나 기본 분당 12건 한도에 걸린다(2026-11-29 CI). 한도는 test_api_sql이 따로 검사한다.
     settings = load_settings({"LAB_STEPS_PER_MINUTE": "1000"})
+    owner = "test-" + uuid.uuid4().hex
+    token = set_principal(Principal(owner, "admin"))
     store = PgStore(pg)
     client = TestClient(create_app(settings=settings, db=pg, sql=SqlAgentService(store, pg, settings)))
     made = []
-    yield client, made
-    for sid in made:
-        store.delete_session(sid)
+    try:
+        yield client, made
+    finally:
+        for sid in made:
+            store.delete_session(sid)
+        # Delete only records created by this uniquely named test principal.
+        pg.execute("DELETE FROM lab_privacy_queries WHERE owner_id=%s", (owner,))
+        reset_principal(token)
 
 
 def finish(c, made, question, option=None):

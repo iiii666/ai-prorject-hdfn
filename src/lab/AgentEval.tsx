@@ -422,6 +422,7 @@ export default function AgentEval() {
             {form.mode === "live" ? `실제 AI · ${form.model || health.model}` : "샘플 시연 · 규칙 기반"}
           </span>
         </div>
+        <p className="lab-note">평가는 고정 합성 샘플 데이터로 실행됩니다. 운영 데이터의 정확도를 측정하는 결과는 아닙니다.</p>
         <div className="lab-run-grid">
           <label>
             태스크셋
@@ -580,7 +581,7 @@ export default function AgentEval() {
               </button>
             )}
           </div>
-          <p className="lab-note">{run.auto_approve}</p>
+          <p className="lab-note">{run.auto_approve} · 데이터: {run.config.dataset || "이전 실행(확인 불가)"}</p>
           {run.error && <p className="lab-error">{run.error}</p>}
           <Scoreboard run={run} base={base} />
           {run.summary && <Charts run={run} runs={runs} />}

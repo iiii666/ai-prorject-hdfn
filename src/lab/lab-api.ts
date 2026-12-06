@@ -198,6 +198,7 @@ export type EvalConfig = {
   effort: string;
   max_turns: number;
   selection_key?: string;
+  dataset?: string;
 };
 export type Summary = {
   n: number;

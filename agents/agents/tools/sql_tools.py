@@ -103,7 +103,7 @@ class SqlTools:
                 "run_sql": self.run_sql, "ask_user": self.ask_user}
 
     def _cached(self, key, fn, ttl=600):
-        k = (id(self.db), key)
+        k = (getattr(self.db, "cache_identity", id(self.db)), key)
         hit = _cache.get(k)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]

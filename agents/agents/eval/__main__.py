@@ -37,6 +37,7 @@ def main(argv=None):
     est = estimate(tasks, a.mode, cfg, SETTINGS.prices)
     print(f"태스크셋 {a.taskset} · {len(tasks)}문항 · 모드 {a.mode} · 예상 호출 {est['calls']}회 · "
           f"예상 비용 ${est['cost_usd']:.4f} ({est['note']})")
+    print(f"평가 데이터: 고정 합성 샘플 ({cfg['dataset']}). 운영 고객 데이터를 사용하지 않습니다.")
     if a.mode == "live":
         if not SETTINGS.has_key:
             print("OPENAI_API_KEY가 없어 live 평가를 할 수 없다.")

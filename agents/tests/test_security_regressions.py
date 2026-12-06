@@ -51,6 +51,21 @@ def test_customer_repeat_limit_across_metrics_owners_and_snapshots():
     assert len(db.executed) == 1
 
 
+def test_privacy_block_is_explained_in_the_user_answer():
+    db, store = FakeDb(), MemoryStore()
+    svc = SqlAgentService(store, db, load_settings({}))
+    def finish(question):
+        s = svc.create(question, "demo")
+        s = svc.step(s["id"], s["version"])
+        p = s["pending"][0]
+        s = svc.approve(s["id"], p["call_id"], True, version=s["version"])
+        return svc.step(s["id"], s["version"])
+    assert finish("점포별 매출")["results"]
+    blocked = finish("고객 등급별 고객 수")
+    assert blocked["results"] == [] and "고객 집계 보호 정책" in blocked["answer"]
+    assert "유사한 고객 집계" in blocked["answer_warning"]
+
+
 def test_evaluation_comparison_includes_privacy_policy():
     cfg = make_config()
     other = {**cfg, "privacy_window_seconds": cfg["privacy_window_seconds"] + 1}

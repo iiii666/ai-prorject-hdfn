@@ -1,0 +1,168 @@
+"""Deterministic, generated evaluation data that never reads application tables.
+
+Each query is checked against the normal allowlist and its physical lab views
+are replaced by private CTEs made solely from constants and generate_series.
+The database is used only as a SQL engine; no sample tables are persisted.
+"""
+import hashlib
+import json
+import uuid
+from contextlib import contextmanager
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
+
+from ..db import Database, SqlError
+from ..sqlguard import ALLOWED_VIEWS, check
+
+PREFIX = "__eval_sample_"
+
+# These relations are entirely synthetic, generated locally in the SQL query.
+FIXTURE = """
+WITH
+__eval_sample_v_stores(id,name) AS (VALUES (1,'더현대 서울'),(2,'압구정본점'),(3,'판교점')),
+__eval_sample_v_products(id,name,category,price) AS (VALUES
+  (1,'샘플 의류','패션',10000),(2,'샘플 식품','식품',12000),(3,'샘플 가구','리빙',14000)),
+__eval_sample_v_customers AS (
+  SELECT g::bigint AS id, CASE g-(g/4)*4 WHEN 0 THEN '일반' WHEN 1 THEN '실버'
+    WHEN 2 THEN '골드' ELSE 'VIP' END AS grade, '2024-01-01'::text AS joined_at,
+    (g-(g/3)*3+1)::bigint AS home_store_id FROM generate_series(1,240) AS g),
+__eval_sample_v_orders AS (
+  SELECT g::bigint AS id, ((g-1)-((g-1)/240)*240+1)::bigint AS customer_id,
+    (g-(g/3)*3+1)::bigint AS store_id, CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
+    TO_CHAR(DATE '2025-01-01' + ((g-1)-((g-1)/365)*365), 'YYYY-MM-DD') AS ordered_at,
+    CASE WHEN g-(g/10)*10=0 THEN 'cancelled' ELSE 'completed' END AS status,
+    NULL::bigint AS campaign_target_id FROM generate_series(1,1440) AS g),
+__eval_sample_v_payments AS (
+  SELECT id, id AS order_id, (10000+(id-(id/5)*5)*2000)::bigint AS amount,
+    '카드'::text AS method, ordered_at AS paid_at FROM __eval_sample_v_orders WHERE status='completed'),
+__eval_sample_v_order_items AS (
+  SELECT id, id AS order_id, (id-(id/3)*3+1)::bigint AS product_id, 1::bigint AS quantity,
+    (10000+(id-(id/5)*5)*2000)::bigint AS unit_price FROM __eval_sample_v_orders),
+__eval_sample_v_campaigns(id,name,channel,start_date,end_date) AS (VALUES
+  (1,'샘플 캠페인 A','오프라인','2025-01-01','2025-12-31'),
+  (2,'샘플 캠페인 B','모바일 앱','2025-01-01','2025-12-31'),
+  (3,'샘플 캠페인 C','오프라인','2025-01-01','2025-12-31')),
+__eval_sample_v_campaign_targets AS (
+  SELECT id, (id-(id/3)*3+1)::bigint AS campaign_id, id AS customer_id,
+    home_store_id AS store_id, CASE WHEN id-(id/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
+    '2025-06-01'::text AS targeted_at FROM __eval_sample_v_customers),
+__eval_sample_v_app_sessions AS (
+  SELECT id, id AS customer_id, home_store_id AS store_id, '모바일 앱'::text AS channel,
+    '2025-06-01'::text AS session_date, 120::bigint AS duration_seconds,
+    1::bigint AS viewed_product, (id-(id/2)*2)::bigint AS added_cart,
+    NULL::bigint AS order_id FROM __eval_sample_v_customers),
+__eval_sample_v_budget_daily AS (
+  SELECT TO_CHAR(DATE '2025-01-01'+(g-(g/90)*90),'YYYY-MM-DD') AS date,
+    (g-(g/3)*3+1)::bigint AS store_id, CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
+    '영업'::text AS department, 100000::bigint AS planned, 80000::bigint AS spent,
+    120000::bigint AS sales_target FROM generate_series(1,270) AS g),
+__eval_sample_v_campaign_spend AS (
+  SELECT (store_id-(store_id/3)*3+1)::bigint AS campaign_id, store_id, channel, date, planned, spent
+  FROM __eval_sample_v_budget_daily)
+SELECT 1
+"""
+
+COLUMNS = {
+    "v_stores": [("id", "bigint"), ("name", "text")],
+    "v_products": [("id", "bigint"), ("name", "text"), ("category", "text"), ("price", "bigint")],
+    "v_customers": [("id", "bigint"), ("grade", "text"), ("joined_at", "text"), ("home_store_id", "bigint")],
+    "v_orders": [("id", "bigint"), ("customer_id", "bigint"), ("store_id", "bigint"), ("channel", "text"),
+                 ("ordered_at", "text"), ("status", "text"), ("campaign_target_id", "bigint")],
+    "v_payments": [("id", "bigint"), ("order_id", "bigint"), ("amount", "bigint"), ("method", "text"), ("paid_at", "text")],
+    "v_order_items": [("id", "bigint"), ("order_id", "bigint"), ("product_id", "bigint"),
+                      ("quantity", "bigint"), ("unit_price", "bigint")],
+    "v_campaigns": [("id", "bigint"), ("name", "text"), ("channel", "text"), ("start_date", "text"), ("end_date", "text")],
+    "v_campaign_targets": [("id", "bigint"), ("campaign_id", "bigint"), ("customer_id", "bigint"),
+                           ("store_id", "bigint"), ("channel", "text"), ("targeted_at", "text")],
+    "v_app_sessions": [("id", "bigint"), ("customer_id", "bigint"), ("store_id", "bigint"), ("channel", "text"),
+                       ("session_date", "text"), ("duration_seconds", "bigint"), ("viewed_product", "bigint"),
+                       ("added_cart", "bigint"), ("order_id", "bigint")],
+    "v_budget_daily": [("date", "text"), ("store_id", "bigint"), ("channel", "text"), ("department", "text"),
+                       ("planned", "bigint"), ("spent", "bigint"), ("sales_target", "bigint")],
+    "v_campaign_spend": [("campaign_id", "bigint"), ("store_id", "bigint"), ("channel", "text"),
+                         ("date", "text"), ("planned", "bigint"), ("spent", "bigint")],
+}
+SAMPLE_VERSION = "synthetic-" + hashlib.sha256(
+    (FIXTURE + json.dumps(COLUMNS, ensure_ascii=False, sort_keys=True)).encode("utf-8")
+).hexdigest()[:12]
+
+
+def sample_sql(sql):
+    guarded = check(sql)
+    if not guarded.ok:
+        raise SqlError("샘플 평가 SQL 검증 실패: " + guarded.reason)
+    try:
+        tree = sqlglot.parse_one(guarded.sql, read="postgres")
+        if any(cte.alias_or_name.lower().startswith(PREFIX) for cte in tree.find_all(exp.CTE)):
+            raise ValueError("reserved CTE")
+        for scope in traverse_scope(tree):
+            for _, (node, source) in scope.selected_sources.items():
+                if not isinstance(source, exp.Table):
+                    continue
+                if not isinstance(node, exp.Table) or source.name not in ALLOWED_VIEWS or source.db not in ("", "lab"):
+                    raise ValueError("unsupported source")
+                old_name = node.name
+                if not node.args.get("alias"):
+                    node.set("alias", exp.TableAlias(this=exp.to_identifier(old_name)))
+                node.set("this", exp.to_identifier(PREFIX + source.name))
+                node.set("db", None)
+                node.set("catalog", None)
+        fixture = sqlglot.parse_one(FIXTURE, read="postgres").args["with_"]
+        existing = tree.args.get("with_")
+        if existing:
+            existing.set("expressions", [cte.copy() for cte in fixture.expressions] + existing.expressions)
+        else:
+            tree.set("with_", fixture.copy())
+        return tree.sql(dialect="postgres")
+    except Exception:
+        raise SqlError("샘플 평가의 데이터 격리를 확인할 수 없다") from None
+
+
+class _CatalogOnlyDatabase(Database):
+    """Keep database-defined functions outside the sample execution path."""
+    def __init__(self, source):
+        self._source = source
+
+    @contextmanager
+    def _reader(self, timeout_ms):
+        with self._source._reader(timeout_ms) as connection:
+            connection.execute("SET LOCAL search_path = pg_catalog")
+            yield connection
+
+
+class SampleDatabase:
+    def __init__(self, snapshot):
+        self._snapshot = _CatalogOnlyDatabase(snapshot) if isinstance(snapshot, Database) else snapshot
+        self.cache_identity = uuid.uuid4()
+
+    def run_readonly(self, sql, **kwargs):
+        return self._snapshot.run_readonly(sample_sql(sql), **kwargs)
+
+    def explain(self, sql, **kwargs):
+        return self._snapshot.explain(sample_sql(sql), **kwargs)
+
+    def lab_views(self):
+        return sorted(COLUMNS)
+
+    def lab_columns(self, view):
+        return [{"name": name, "type": kind} for name, kind in COLUMNS.get(view, [])]
+
+    def asset_descriptions(self):
+        return {}
+
+
+class SampleLedger:
+    """Repeat limiting is unnecessary for data generated inside each query."""
+    def evaluation_key(self):
+        return b"synthetic-evaluation-only"
+
+    def privacy_reserve(self, fingerprint, families, window_seconds):
+        return {"id": str(uuid.uuid4()), "cached": False}
+
+    def privacy_complete(self, rid, result):
+        pass
+
+    def privacy_fail(self, rid):
+        pass
