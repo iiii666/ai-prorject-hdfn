@@ -39,6 +39,7 @@ with sync_playwright() as p:
         submit.click()
 
     # 1) 첫 질문 → 승인 → 답변. 실행 중에는 질문 버튼이 잠긴다(중복 제출 방지).
+    expect(submit).to_be_visible(timeout=LONG)
     page.evaluate("""() => {
       window.__sawDisabled = false;
       const button = document.querySelector('.lab-ask-form button[type=submit]');
