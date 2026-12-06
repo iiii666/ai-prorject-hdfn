@@ -53,17 +53,21 @@ def test_same_result_row_count_must_match():
 
 # --- 결과 채점 --------------------------------------------------------------------------
 def test_grade_set():
-    ok, _ = grade_result(task(), rec(result={"columns": ["a", "b"], "rows": GOLD["rows"]}), GOLD)
+    ok, _ = grade_result(task(), rec(answer="판교점 매출은 100원입니다.",
+                                   result={"columns": ["a", "b"], "rows": GOLD["rows"]}), GOLD)
     assert ok
     ok, why = grade_result(task(), rec(result=None), GOLD)
     assert not ok and "실행 결과" in why
 
 
-def test_grade_top1_from_answer_or_result():
+def test_grade_top1_requires_answer_and_result():
     t = task("순위", compare="top1")
     gold = {"columns": ["name", "sales"], "rows": [["압구정본점", 300]]}
-    assert grade_result(t, rec(answer="가장 큰 점포는 압구정본점입니다"), gold)[0]
-    assert grade_result(t, rec(result={"columns": ["s", "v"], "rows": [["압구정본점", 300], ["판교점", 1]]}), gold)[0]
+    result = {"columns": ["s", "v"], "rows": [["압구정본점", 300], ["판교점", 1]]}
+    assert grade_result(t, rec(answer="가장 큰 점포는 압구정본점입니다", result=result), gold)[0]
+    assert not grade_result(t, rec(answer="가장 큰 점포는 압구정본점입니다"), gold)[0]
+    assert not grade_result(t, rec(result=result), gold)[0]
+    assert not grade_result(t, rec(answer="판교점이 가장 크고 압구정본점은 1위가 아닙니다", result=result), gold)[0]
     assert not grade_result(t, rec(answer="판교점입니다"), gold)[0]
 
 

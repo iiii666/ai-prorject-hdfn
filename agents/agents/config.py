@@ -1,5 +1,6 @@
 """환경 설정. 루트 .env를 읽고(이미 있는 환경변수가 우선) 모델명, 단가표, 포트를 정한다."""
 import os
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -31,6 +32,11 @@ class Settings:
     has_key: bool
     prices: dict
     steps_per_minute: int = 12
+    eval_cost_limit_usd: float = 5.0
+    eval_max_seconds: int = 900
+    auth_mode: str = "local"
+    cookie_secure: bool = True
+    privacy_window_seconds: int = 3600
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -39,6 +45,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if env.get("LAB_PRICES"):
         import json
         prices.update({k: tuple(v) for k, v in json.loads(env["LAB_PRICES"]).items()})
+    auth_mode = (env.get("LAB_AUTH_MODE") or "local").lower()
+    if auth_mode not in ("local", "shared"):
+        raise ValueError("LAB_AUTH_MODE는 local 또는 shared다")
+    privacy_window = int(env.get("LAB_PRIVACY_WINDOW_SECONDS") or 3600)
+    if not 60 <= privacy_window <= 86400:
+        raise ValueError("LAB_PRIVACY_WINDOW_SECONDS는 60~86400이어야 한다")
     return Settings(
         default_model=default,
         lower_model=env.get("OPENAI_LOWER_MODEL") or default,
@@ -47,12 +59,22 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         has_key=bool(env.get("OPENAI_API_KEY")),
         prices=prices,
         steps_per_minute=int(env.get("LAB_STEPS_PER_MINUTE") or 12),
+        eval_cost_limit_usd=float(env.get("LAB_EVAL_COST_LIMIT_USD") or 5.0),
+        eval_max_seconds=int(env.get("LAB_EVAL_MAX_SECONDS") or 900),
+        auth_mode=auth_mode,
+        cookie_secure=(env.get("LAB_COOKIE_SECURE") or "true").lower() not in ("false", "0"),
+        privacy_window_seconds=privacy_window,
     )
 
 
 def price(model: str, prices: Mapping[str, tuple[float, float]] = PRICES) -> tuple[float, float]:
     key = next((k for k in sorted(prices, key=len, reverse=True) if (model or "").startswith(k)), None)
-    return prices[key] if key else (0.0, 0.0)
+    if key is None:
+        raise ValueError(f"모델 '{model}'의 단가가 등록되지 않았다. LAB_PRICES를 설정한다.")
+    rate = prices[key]
+    if len(rate) != 2 or not all(isinstance(p, (int, float)) and math.isfinite(p) and p >= 0 for p in rate):
+        raise ValueError(f"모델 '{model}'의 단가가 올바르지 않다")
+    return rate
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int, prices=PRICES) -> float:

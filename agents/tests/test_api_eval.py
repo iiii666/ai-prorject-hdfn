@@ -114,5 +114,6 @@ def test_baseline_requires_finished_run_and_validation():
 def test_interrupted_runs_are_marked_on_startup():
     store = MemoryStore()
     rid = store.create_run("sql_v1", "demo", {}, "h", {"done": 0, "total": 3})
+    store.runs[rid]["heartbeat_at"] = "2000-01-01T00:00:00+00:00"
     EvalService(store=store, db=FakeDb(), settings=load_settings({}))
     assert store.get_run(rid)["status"] == "interrupted"

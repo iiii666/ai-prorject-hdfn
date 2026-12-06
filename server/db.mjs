@@ -41,13 +41,15 @@ function connectionConfig() {
     };
   }
   const local = ["127.0.0.1", "localhost", "::1"].includes(c.host);
-  const mode = (e.DB_SSL || (local ? "false" : "require")).toLowerCase();
-  // DB_SSL_CA verifies the server certificate. DB_SSL=require encrypts the
-  // connection but does not verify the certificate chain.
+  const mode = (e.DB_SSL || (local ? "false" : "verify-full")).toLowerCase();
+  if (!["false", "disable", "require", "verify-full"].includes(mode))
+    throw new Error("DB_SSL은 false, require 또는 verify-full이어야 합니다.");
+  if (!local && ["false", "disable"].includes(mode))
+    throw new Error("원격 DB 연결에는 서버 인증서 검증이 필요합니다.");
   if (e.DB_SSL_CA)
     c.ssl = { ca: readFileSync(e.DB_SSL_CA, "utf8"), rejectUnauthorized: true };
   else if (mode !== "false" && mode !== "disable")
-    c.ssl = { rejectUnauthorized: false };
+    c.ssl = { rejectUnauthorized: !local || mode === "verify-full" };
   return c;
 }
 const config = fixtureMode ? null : connectionConfig();

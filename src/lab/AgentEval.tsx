@@ -119,6 +119,7 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
           {" · "}뒤집힌 문항 {run.regression.flipped.length}개
         </p>
       )}
+      {run.comparison_warning && <p className="lab-regress bad" role="status">{run.comparison_warning}</p>}
     </section>
   );
 }
@@ -130,7 +131,9 @@ function Charts({ run, runs }: { run: EvalRunDetail; runs: EvalRun[] }) {
     value: run.summary?.quadrants?.[name] ?? 0,
   }));
   const trend = runs
-    .filter((r) => r.status === "done" && r.summary && r.taskset === run.taskset && r.mode === run.mode)
+    .filter((r) => r.status === "done" && r.summary && r.taskset === run.taskset && r.mode === run.mode &&
+      !!run.config.selection_key && r.config.selection_key === run.config.selection_key &&
+      !!run.summary?.gold_hash && r.summary.gold_hash === run.summary.gold_hash)
     .reverse()
     .map((r, i) => ({
       name: `${i + 1}·${r.config_hash}`,
@@ -403,7 +406,7 @@ export default function AgentEval() {
       setBusy(false);
     }
   };
-  const base = run ? runs.find((r) => r.is_baseline && r.taskset === run.taskset && r.mode === run.mode) || null : null;
+  const base = run && !run.comparison_warning ? runs.find((r) => r.id === run.baseline_id) || null : null;
   const set = (k: keyof typeof form, v: string | number) => {
     setForm({ ...form, [k]: v });
     setEstimate(null);
@@ -419,6 +422,7 @@ export default function AgentEval() {
             {form.mode === "live" ? `실제 AI · ${form.model || health.model}` : "샘플 시연 · 규칙 기반"}
           </span>
         </div>
+        <p className="lab-note">평가는 고정 합성 샘플 데이터로 실행됩니다. 운영 데이터의 정확도를 측정하는 결과는 아닙니다.</p>
         <div className="lab-run-grid">
           <label>
             태스크셋
@@ -563,7 +567,7 @@ export default function AgentEval() {
                 </button>
               </>
             )}
-            {run.status === "done" && !run.is_baseline && (
+            {run.status === "done" && !run.is_baseline && (!health.auth_required || health.role === "admin") && (
               <button
                 className="outline"
                 onClick={() =>
@@ -577,7 +581,7 @@ export default function AgentEval() {
               </button>
             )}
           </div>
-          <p className="lab-note">{run.auto_approve}</p>
+          <p className="lab-note">{run.auto_approve} · 데이터: {run.config.dataset || "이전 실행(확인 불가)"}</p>
           {run.error && <p className="lab-error">{run.error}</p>}
           <Scoreboard run={run} base={base} />
           {run.summary && <Charts run={run} runs={runs} />}

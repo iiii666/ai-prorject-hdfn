@@ -1,0 +1,157 @@
+"""Question-to-SQL checks must not treat missing filters as a correct answer."""
+import pytest
+
+from agents.config import load_settings
+from agents.eval.grade import grade_result
+from agents.harness.fake_model import FakeClient, ScriptedModel, call, text, SALES_SQL
+from agents.intent import check_intent
+from agents.sql_agent import SqlAgentService, verify_answer
+from agents.store import MemoryStore
+from agents.harness.session import AgentState
+from agents.privacy import protect
+from fakes import FakeDb
+
+
+QUESTION = "2025년 판교점 오프라인 매출"
+CORRECT = ("SELECT s.name, SUM(p.amount) FROM lab.v_orders o "
+           "JOIN lab.v_payments p ON p.order_id=o.id JOIN lab.v_stores s ON s.id=o.store_id "
+           "WHERE o.status='completed' AND o.ordered_at >= '2025-01-01' "
+           "AND o.ordered_at < '2026-01-01' AND o.channel='오프라인' AND s.name='판교점' "
+           "GROUP BY s.name")
+
+
+def reasons(result):
+    return {c["condition"] for c in result["checks"] if c["status"] == "review"}
+
+
+def test_explicit_period_store_channel_are_checked_separately():
+    assert check_intent(QUESTION, CORRECT)["status"] == "matched"
+    r = check_intent(QUESTION, SALES_SQL)
+    assert r["status"] == "review" and reasons(r) == {"기간", "점포", "채널"}
+    assert reasons(check_intent(QUESTION, CORRECT.replace("o.channel='오프라인'", "o.channel='모바일 앱'"))) == {"채널"}
+    assert reasons(check_intent(QUESTION, CORRECT.replace("s.name='판교점'", "s.name='압구정본점'"))) == {"점포"}
+
+
+@pytest.mark.parametrize("sql", [
+    CORRECT.replace("o.ordered_at < '2026-01-01'", "o.ordered_at < '2025-12-31'"),
+    CORRECT.replace("o.ordered_at < '2026-01-01'", "(o.ordered_at < '2026-01-01' OR TRUE)"),
+    CORRECT.replace("o.ordered_at", "p.paid_at"),
+    CORRECT.replace("JOIN lab.v_stores s ON s.id=o.store_id", "JOIN lab.v_stores s ON TRUE"),
+    CORRECT.replace("o.channel='오프라인'", "o.channel='오프라인' AND o.channel='모바일 앱'"),
+    CORRECT.replace("o.ordered_at < '2026-01-01'", "o.ordered_at < '2026-01-01' AND o.ordered_at LIKE '2024%'"),
+])
+def test_bad_or_unproven_predicates_require_review(sql):
+    assert check_intent(QUESTION, sql)["status"] == "review"
+
+
+def test_multiple_scopes_relative_period_and_unsupported_forms_are_not_verified():
+    assert check_intent("지난달 매출", CORRECT)["status"] == "review"
+    assert check_intent("5월 매출", CORRECT)["status"] == "review"
+    assert check_intent("2025년 매출", "WITH q AS (" + CORRECT + ") SELECT * FROM q")["status"] == "review"
+    assert check_intent("2025년 매출", CORRECT.replace("2025-01-01", "2024-01-01"))["status"] == "review"
+    assert check_intent("2025년 1월부터 3월까지 매출", CORRECT)["status"] == "review"
+    assert check_intent("2025년을 제외한 매출", CORRECT)["status"] == "review"
+    assert check_intent("판교점 제외 매출", CORRECT)["status"] == "review"
+    assert check_intent("오프라인 제외 매출", CORRECT)["status"] == "review"
+    assert check_intent("온라인 매출", CORRECT)["status"] == "review"
+    assert check_intent("오프라인이 아닌 매출", CORRECT)["status"] == "review"
+    assert check_intent("판교점 및 다른 점포 매출", CORRECT)["status"] == "review"
+    assert check_intent("2025가 아닌 매출", CORRECT)["status"] == "review"
+
+
+def test_followup_replaces_only_the_changed_condition():
+    question = "2024년 판교점 오프라인 매출"
+    assert check_intent(question, CORRECT, ["2025년으로 변경"])["status"] == "matched"
+    assert check_intent(question, SALES_SQL, ["전체 기간", "모든 점포", "전체 채널"])["status"] == "matched"
+    assert reasons(check_intent(question, CORRECT, ["모바일 앱으로 변경"])) == {"기간", "채널"}
+
+
+def test_revenue_definition_requires_completed_order_and_payment_join():
+    assert check_intent("점포별 매출", SALES_SQL)["status"] == "matched"
+    assert reasons(check_intent("점포별 매출", SALES_SQL.replace("o.status = 'completed'", "TRUE"))) == {"매출 정의"}
+    assert reasons(check_intent("점포별 매출", SALES_SQL.replace("p.order_id = o.id", "TRUE"))) == {"매출 정의"}
+    assert reasons(check_intent("점포별 매출", SALES_SQL.replace("SUM(p.amount)", "COUNT(*)"))) == {"매출 정의"}
+    assert reasons(check_intent("점포별 매출", SALES_SQL.replace("SUM(p.amount)", "SUM(p.amount)*0"))) == {"매출 정의"}
+    assert reasons(check_intent("점포별 매출", SALES_SQL.replace("s.id = o.store_id", "TRUE"))) == {"매출 정의"}
+    unrelated = CORRECT.replace("JOIN lab.v_stores s", "JOIN lab.v_orders other ON TRUE JOIN lab.v_stores s")
+    unrelated = unrelated.replace("o.channel='오프라인'", "other.channel='오프라인'")
+    assert check_intent(QUESTION, unrelated)["status"] == "review"
+
+
+def test_interactive_approval_and_final_answer_surface_missing_conditions():
+    db, store = FakeDb(), MemoryStore()
+    model = ScriptedModel([call("run_sql", sql=SALES_SQL, purpose="매출"), text("매출은 1,523,400,000원입니다.")],
+                          model="gpt-4.1-mini")
+    settings = load_settings({"OPENAI_API_KEY": "offline-fake"})
+    service = SqlAgentService(store, db, settings, live_client=FakeClient(model))
+    s = service.create(QUESTION, "live")
+    s = service.step(s["id"], s["version"])
+    pending = s["pending"][0]
+    assert pending["check"]["intent_check"]["status"] == "review"
+    s = service.approve(s["id"], pending["call_id"], True, version=s["version"])
+    assert s["results"][0]["intent_check"]["status"] == "review"
+    s = service.step(s["id"], s["version"])
+    assert "조건" in s["answer"] and "1,523" not in s["answer"]
+    assert "확인" in s["answer_warning"]
+
+
+def test_edited_approval_is_checked_again_using_executed_sql():
+    db = FakeDb(result={"columns": ["store", "sales"], "rows": [["판교점", 10]], "truncated": False, "ms": 1})
+    model = ScriptedModel([call("run_sql", sql=SALES_SQL, purpose="매출"), text("판교점 매출은 10원입니다.")],
+                          model="gpt-4.1-mini")
+    service = SqlAgentService(MemoryStore(), db, load_settings({"OPENAI_API_KEY": "offline-fake"}),
+                              live_client=FakeClient(model))
+    s = service.create(QUESTION, "live")
+    s = service.step(s["id"], s["version"])
+    pending = s["pending"][0]
+    assert pending["check"]["intent_check"]["status"] == "review"
+    s = service.approve(s["id"], pending["call_id"], True, sql=CORRECT, version=s["version"])
+    assert s["results"][0]["intent_check"]["status"] == "matched"
+    s = service.step(s["id"], s["version"])
+    assert "10" in s["answer"] and not s["answer_warning"]
+
+
+def test_followup_answer_is_used_in_approval_and_final_check():
+    db = FakeDb(result={"columns": ["store", "sales"], "rows": [["판교점", 10]], "truncated": False, "ms": 1})
+    model = ScriptedModel([call("ask_user", question="연도는?", options=["2025년으로 변경"]),
+                           call("run_sql", sql=CORRECT, purpose="매출"), text("판교점 매출은 10원입니다.")],
+                          model="gpt-4.1-mini")
+    service = SqlAgentService(MemoryStore(), db, load_settings({"OPENAI_API_KEY": "offline-fake"}),
+                              live_client=FakeClient(model))
+    s = service.create("2024년 판교점 오프라인 매출", "live")
+    s = service.step(s["id"], s["version"])
+    s = service.answer(s["id"], s["pending"][0]["call_id"], option="2025년으로 변경", version=s["version"])
+    s = service.step(s["id"], s["version"])
+    pending = s["pending"][0]
+    assert pending["check"]["intent_check"]["status"] == "matched"
+    s = service.approve(s["id"], pending["call_id"], True, version=s["version"])
+    s = service.step(s["id"], s["version"])
+    assert "10" in s["answer"] and not s["answer_warning"]
+
+
+def test_evaluation_does_not_pass_unverified_question_even_if_rows_match():
+    task = {"question": QUESTION, "compare": "set", "expect": {}}
+    result = {"columns": ["store", "sales"], "rows": [["판교점", 10]], "truncated": False}
+    rec = {"answer": "판교점 매출은 10원", "result": result, "held": [],
+           "intent_check": check_intent(QUESTION, SALES_SQL)}
+    assert not grade_result(task, rec, result)[0]
+
+
+def test_opening_old_session_rechecks_the_answer():
+    db, store = FakeDb(), MemoryStore()
+    state = AgentState.new(QUESTION)
+    state.stop("완료", 0, "매출은 1,523,400,000원입니다.")
+    store.create_session(state, "demo")
+    state.results.append(store.save_result(state.id, protect(SALES_SQL).sql, ["store", "sales"],
+                                           [["판교점", 1523400000]], False))
+    store.save_session(state, 0)
+    view = SqlAgentService(store, db, load_settings({})).view(state.id)
+    assert "조건" in view["answer"] and "1,523" not in view["answer"]
+    assert view["results"][0]["intent_check"]["status"] == "review"
+
+
+def test_non_numeric_claim_without_query_is_withheld():
+    state = AgentState.new("매출이 늘었나요?")
+    state.stop("완료", 0, "매출이 늘었습니다.")
+    verify_answer(state, MemoryStore())
+    assert "대조하지 못했습니다" in state.answer

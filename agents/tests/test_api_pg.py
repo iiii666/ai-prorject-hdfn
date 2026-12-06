@@ -1,4 +1,5 @@
 """PG 통합: PgStore + 실제 DB로 demo 흐름을 끝까지 진행하고 재시작(새 서비스 객체) 후 이어가기."""
+import uuid
 import pytest
 from fastapi.testclient import TestClient
 
@@ -6,8 +7,20 @@ from agents.api import create_app
 from agents.config import load_settings
 from agents.sql_agent import SqlAgentService
 from agents.store import PgStore
+from agents.auth import Principal, set_principal, reset_principal
 
 pytestmark = pytest.mark.pg
+
+
+@pytest.fixture(autouse=True)
+def isolate_test_ledger(pg):
+    owner = "test-" + uuid.uuid4().hex
+    token = set_principal(Principal(owner, "admin"))
+    try:
+        yield
+    finally:
+        pg.execute("DELETE FROM lab_privacy_queries WHERE owner_id=%s", (owner,))
+        reset_principal(token)
 
 
 def test_demo_flow_on_real_db_survives_restart(pg):

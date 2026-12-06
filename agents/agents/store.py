@@ -1,9 +1,14 @@
 """저장소: 세션·트레이스·감사·결과·저장 쿼리·평가 결과. MemoryStore(테스트)와 PgStore(실제) 두 구현."""
 import json
+import hashlib
+import secrets
 import uuid
-from datetime import datetime, timezone
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 from .harness.session import AgentState
+from .auth import current_principal
 
 
 class Conflict(Exception):
@@ -14,54 +19,157 @@ class NotFound(Exception):
     pass
 
 
+class PrivacyLimit(Exception):
+    pass
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
 
 EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-               "trace", "events")
+               "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
 RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
-            "cost_usd", "error", "started_at", "finished_at")
+            "cost_usd", "error", "started_at", "finished_at", "worker_id", "heartbeat_at", "cancel_requested")
 
 
 class MemoryStore:
     def __init__(self):
         self.sessions, self.results, self.audits, self.saved = {}, {}, [], {}
         self.runs, self.run_results = {}, {}
+        self._session_locks, self._locks_guard = {}, threading.Lock()
+        self._sql_claims = set()
+        self._evaluation_key = secrets.token_bytes(32)
+        self.auth_users, self.auth_sessions = {}, {}
+        self.auth_attempts = []
+        self.privacy_queries = []
+
+    def privacy_reserve(self, fingerprint, families, window_seconds):
+        with self._locks_guard:
+            now_time = datetime.now(timezone.utc)
+            self.privacy_queries = [r for r in self.privacy_queries if r["expires_at"] > now_time]
+            overlapping = [r for r in self.privacy_queries if set(r["families"]) & set(families)]
+            if overlapping:
+                r = overlapping[0]
+                if (len(overlapping) == 1 and r["fingerprint"] == fingerprint and
+                        r["owner_id"] == current_principal().username and r["state"] == "complete"):
+                    return {"id": r["id"], "cached": True, "result": json.loads(json.dumps(r["result"])),
+                            "created_at": r["created_at"].isoformat()}
+                raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
+            rid = str(uuid.uuid4())
+            self.privacy_queries.append({"id": rid, "fingerprint": fingerprint, "families": list(families),
+                                         "owner_id": current_principal().username, "state": "pending", "result": None,
+                                         "created_at": now_time,
+                                         "expires_at": now_time + timedelta(seconds=window_seconds)})
+            return {"id": rid, "cached": False}
+
+    def privacy_complete(self, rid, result):
+        with self._locks_guard:
+            r = next(x for x in self.privacy_queries if x["id"] == rid)
+            r.update(state="complete", result=json.loads(json.dumps(result)))
+
+    def privacy_fail(self, rid):
+        with self._locks_guard:
+            r = next(x for x in self.privacy_queries if x["id"] == rid)
+            r["state"] = "failed"
+
+    def auth_allow_attempt(self, username):
+        with self._locks_guard:
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=60)
+            self.auth_attempts = [(name, at) for name, at in self.auth_attempts if at >= cutoff]
+            if len(self.auth_attempts) >= 30 or sum(name == username for name, _ in self.auth_attempts) >= 5:
+                return False
+            self.auth_attempts.append((username, datetime.now(timezone.utc)))
+            return True
+
+    def auth_user(self, username):
+        return self.auth_users.get(username)
+
+    def auth_create_user(self, username, password_hash, role):
+        if username in self.auth_users:
+            raise Conflict(username)
+        self.auth_users[username] = {"username": username, "password_hash": password_hash,
+                                     "role": role, "disabled": False}
+
+    def auth_update_user(self, username, password_hash=None, disabled=None):
+        user = self.auth_user(username)
+        if not user:
+            raise NotFound(username)
+        if password_hash is not None:
+            user["password_hash"] = password_hash
+        if disabled is not None:
+            user["disabled"] = disabled
+        self.auth_sessions = {k: v for k, v in self.auth_sessions.items() if v[0] != username}
+
+    def auth_create_session(self, token, username, seconds):
+        self.auth_sessions[token] = (username, datetime.now(timezone.utc) + timedelta(seconds=seconds))
+
+    def auth_session(self, token):
+        entry = self.auth_sessions.get(token)
+        return self.auth_user(entry[0]) if entry and entry[1] > datetime.now(timezone.utc) else None
+
+    def auth_delete_session(self, token):
+        self.auth_sessions.pop(token, None)
+
+    def evaluation_key(self):
+        return self._evaluation_key
+
+    @contextmanager
+    def session_lock(self, sid):
+        with self._locks_guard:
+            lock = self._session_locks.setdefault(sid, threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise Conflict(sid)
+        try:
+            yield
+        finally:
+            lock.release()
+
+    def claim_sql(self, sid, call_id):
+        with self._locks_guard:
+            key = (sid, call_id)
+            if key in self._sql_claims:
+                raise Conflict(sid)
+            self._sql_claims.add(key)
 
     # --- 결과·감사 ---------------------------------------------------------------------
-    def save_result(self, session_id, sql, columns, rows, truncated):
+    def save_result(self, session_id, sql, columns, rows, truncated, metadata=None):
         rid = str(uuid.uuid4())
         self.results[rid] = {"id": rid, "session_id": session_id, "sql": sql, "columns": columns,
-                             "rows": rows, "truncated": truncated}
+                             "rows": rows, "truncated": truncated, "owner_id": current_principal().username,
+                             "metadata": metadata or {}}
         return rid
 
     def get_result(self, rid):
-        if rid not in self.results:
+        if rid not in self.results or self.results[rid]["owner_id"] != current_principal().username:
             raise NotFound(rid)
         return self.results[rid]
 
     def audit(self, session_id, sql, approved, edited=False, row_count=None, ms=None, error=None):
         self.audits.append({"session_id": session_id, "sql": sql, "approved": approved, "edited": edited,
-                            "row_count": row_count, "ms": ms, "error": error, "at": now()})
+                            "row_count": row_count, "ms": ms, "error": error, "at": now(),
+                            "actor_id": current_principal().username})
 
     def audits_for(self, session_id):
+        self.load_session(session_id)
         return [a for a in self.audits if a["session_id"] == session_id]
 
     # --- 세션 ---------------------------------------------------------------------------
     def create_session(self, state: AgentState, mode: str, kind="sql"):
         self.sessions[state.id] = {"state": state.to_dict(), "mode": mode, "kind": kind, "version": 0,
+                                   "owner_id": current_principal().username,
                                    "created_at": now(), "updated_at": now()}
         return 0
 
     def load_session(self, sid):
-        if sid not in self.sessions:
+        if sid not in self.sessions or self.sessions[sid]["owner_id"] != current_principal().username:
             raise NotFound(sid)
         row = self.sessions[sid]
         return AgentState.from_dict(json.loads(json.dumps(row["state"]))), row["mode"], row["version"]
 
     def save_session(self, state: AgentState, version: int):
+        self.load_session(state.id)
         row = self.sessions[state.id]
         if row["version"] != version:
             raise Conflict(state.id)
@@ -69,12 +177,14 @@ class MemoryStore:
         return version + 1
 
     def session_meta(self, sid):
+        self.load_session(sid)
         row = self.sessions[sid]
         return {"mode": row["mode"], "version": row["version"], "created_at": row["created_at"],
                 "updated_at": row["updated_at"]}
 
     def list_sessions(self, kind="sql", limit=30):
-        rows = sorted((r for r in self.sessions.values() if r["kind"] == kind),
+        rows = sorted((r for r in self.sessions.values() if r["kind"] == kind
+                       and r["owner_id"] == current_principal().username),
                       key=lambda r: r["updated_at"], reverse=True)[:limit]
         return [{"id": r["state"]["id"], "question": r["state"]["question"], "status": r["state"]["status"],
                  "stop_reason": r["state"]["stop_reason"], "mode": r["mode"], "cost_usd": r["state"]["cost"],
@@ -87,27 +197,32 @@ class MemoryStore:
     def save_query(self, title, question, sql, verified=False):
         qid = str(uuid.uuid4())
         self.saved[qid] = {"id": qid, "title": title, "question": question, "sql": sql,
-                           "verified": verified, "created_at": now()}
+                           "verified": verified, "created_at": now(), "owner_id": current_principal().username}
         return self.saved[qid]
 
     def list_saved(self):
-        return sorted(self.saved.values(), key=lambda r: r["created_at"], reverse=True)
+        return sorted((r for r in self.saved.values() if r["owner_id"] == current_principal().username),
+                      key=lambda r: r["created_at"], reverse=True)
 
     def delete_session(self, sid):
+        self.load_session(sid)
         self.sessions.pop(sid, None)
 
     # --- 평가 ------------------------------------------------------------------------------
-    def create_run(self, taskset, mode, config, config_hash, progress):
+    def create_run(self, taskset, mode, config, config_hash, progress, worker_id=None):
         rid = str(uuid.uuid4())
         self.runs[rid] = {"id": rid, "taskset": taskset, "mode": mode, "config": config,
+                          "owner_id": current_principal().username,
                           "config_hash": config_hash, "status": "running", "progress": progress,
                           "summary": None, "is_baseline": False, "cost_usd": 0.0, "error": None,
-                          "started_at": now(), "finished_at": None}
+                          "started_at": now(), "finished_at": None, "worker_id": worker_id,
+                          "heartbeat_at": now(), "cancel_requested": False}
         self.run_results[rid] = []
         return rid
 
     def update_run(self, rid, progress=None, status=None, summary=None, cost_usd=None, error=None,
                    finished=False):
+        self.get_run(rid)
         r = self.runs[rid]
         for k, v in (("progress", progress), ("status", status), ("summary", summary),
                      ("cost_usd", cost_usd), ("error", error)):
@@ -115,33 +230,47 @@ class MemoryStore:
                 r[k] = v
         if finished:
             r["finished_at"] = now()
+        elif r["status"] == "running":
+            r["heartbeat_at"] = now()
+
+    def request_cancel(self, rid):
+        self.get_run(rid)
+        self.runs[rid]["cancel_requested"] = True
+
+    def is_cancel_requested(self, rid):
+        return bool(self.get_run(rid).get("cancel_requested"))
 
     def add_eval_result(self, rid, row):
+        self.get_run(rid)
         self.run_results[rid].append({k: row.get(k) for k in EVAL_FIELDS})
 
     def get_run(self, rid):
-        if rid not in self.runs:
+        if rid not in self.runs or self.runs[rid]["owner_id"] != current_principal().username:
             raise NotFound(rid)
         return dict(self.runs[rid])
 
     def list_runs(self, limit=30):
-        return sorted((dict(r) for r in self.runs.values()), key=lambda r: r["started_at"], reverse=True)[:limit]
+        return sorted((dict(r) for r in self.runs.values() if r["owner_id"] == current_principal().username),
+                      key=lambda r: r["started_at"], reverse=True)[:limit]
 
     def eval_results(self, rid):
+        self.get_run(rid)
         return [dict(r) for r in self.run_results.get(rid, [])]
 
-    def set_baseline(self, rid, taskset, mode):
+    def set_baseline(self, rid, taskset, mode, selection_key=None):
         for r in self.runs.values():
-            if r["taskset"] == taskset and r["mode"] == mode:
+            if r["owner_id"] == current_principal().username and r["taskset"] == taskset and r["mode"] == mode and r["config"].get("selection_key") == selection_key:
                 r["is_baseline"] = r["id"] == rid
 
-    def baseline_run(self, taskset, mode):
+    def baseline_run(self, taskset, mode, selection_key=None):
         return next((dict(r) for r in self.runs.values()
-                     if r["is_baseline"] and r["taskset"] == taskset and r["mode"] == mode), None)
+                     if r["owner_id"] == current_principal().username and r["is_baseline"] and r["taskset"] == taskset and r["mode"] == mode
+                     and r["config"].get("selection_key") == selection_key), None)
 
     def mark_interrupted_runs(self):
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
         for r in self.runs.values():
-            if r["status"] == "running":
+            if r["status"] == "running" and datetime.fromisoformat(r.get("heartbeat_at") or r["started_at"]) < cutoff:
                 r.update(status="interrupted", finished_at=now())
 
 
@@ -154,31 +283,139 @@ class PgStore:
     def __init__(self, db):
         self.db = db
 
+    def evaluation_key(self):
+        row = self._one("SELECT secret FROM lab_eval_secrets WHERE id=1")
+        if not row:
+            raise RuntimeError("평가 지문 키가 준비되지 않았다")
+        return row[0].encode()
+
+    def privacy_reserve(self, fingerprint, families, window_seconds):
+        with self.db.conn() as c, c.transaction():
+            c.execute("SELECT pg_advisory_xact_lock(hashtext('agent-lab-privacy-ledger'))")
+            c.execute("DELETE FROM lab_privacy_queries WHERE expires_at < now() - interval '7 days'")
+            rows = c.execute("SELECT id,fingerprint,owner_id,state,result,created_at FROM lab_privacy_queries"
+                             " WHERE expires_at>now() AND metric_families && %s::text[] ORDER BY created_at",
+                             (families,)).fetchall()
+            if rows:
+                r = rows[0]
+                if (len(rows) == 1 and r[1] == fingerprint and r[2] == current_principal().username
+                        and r[3] == "complete"):
+                    return {"id": str(r[0]), "cached": True, "result": r[4], "created_at": r[5].isoformat()}
+                raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
+            rid = str(uuid.uuid4())
+            c.execute("INSERT INTO lab_privacy_queries(id,fingerprint,metric_families,owner_id,state,expires_at)"
+                      " VALUES (%s,%s,%s,%s,'pending',now()+(%s * interval '1 second'))",
+                      (rid, fingerprint, families, current_principal().username, window_seconds))
+            return {"id": rid, "cached": False}
+
+    def privacy_complete(self, rid, result):
+        self.db.execute("UPDATE lab_privacy_queries SET state='complete',result=%s WHERE id=%s AND owner_id=%s AND state='pending'",
+                        (json.dumps(result, ensure_ascii=False, default=str), rid, current_principal().username))
+
+    def privacy_fail(self, rid):
+        self.db.execute("UPDATE lab_privacy_queries SET state='failed' WHERE id=%s AND owner_id=%s AND state='pending'",
+                        (rid, current_principal().username))
+
+    def auth_user(self, username):
+        row = self._one("SELECT username,password_hash,role,disabled FROM lab_auth_users WHERE username=%s", (username,))
+        return dict(zip(("username", "password_hash", "role", "disabled"), row)) if row else None
+
+    def auth_allow_attempt(self, username):
+        with self.db.conn() as c, c.transaction():
+            c.execute("SELECT pg_advisory_xact_lock(hashtext('agent-lab-login-rate'))")
+            total, per_user = c.execute("SELECT count(*),count(*) FILTER (WHERE username=%s)"
+                                        " FROM lab_auth_attempts WHERE attempted_at > now() - interval '1 minute'",
+                                        (username,)).fetchone()
+            if total >= 30 or per_user >= 5:
+                return False
+            c.execute("DELETE FROM lab_auth_attempts WHERE attempted_at < now() - interval '1 day'")
+            c.execute("INSERT INTO lab_auth_attempts(username) VALUES (%s)", (username,))
+            return True
+
+    def auth_create_user(self, username, password_hash, role):
+        self.db.execute("INSERT INTO lab_auth_users(username,password_hash,role) VALUES (%s,%s,%s)",
+                        (username, password_hash, role))
+
+    def auth_update_user(self, username, password_hash=None, disabled=None):
+        with self.db.conn() as c, c.transaction():
+            cur = c.execute("UPDATE lab_auth_users SET password_hash=COALESCE(%s,password_hash),"
+                            " disabled=COALESCE(%s,disabled) WHERE username=%s",
+                            (password_hash, disabled, username))
+            if cur.rowcount != 1:
+                raise NotFound(username)
+            c.execute("DELETE FROM lab_auth_sessions WHERE username=%s", (username,))
+
+    def auth_create_session(self, token, username, seconds):
+        self.db.execute("INSERT INTO lab_auth_sessions(token_hash,username,expires_at)"
+                        " VALUES (%s,%s,now()+(%s * interval '1 second'))", (token, username, seconds))
+
+    def auth_session(self, token):
+        row = self._one("SELECT u.username,u.role,u.disabled FROM lab_auth_sessions s"
+                        " JOIN lab_auth_users u ON u.username=s.username"
+                        " WHERE s.token_hash=%s AND s.expires_at>now()", (token,))
+        return dict(zip(("username", "role", "disabled"), row)) if row else None
+
+    def auth_delete_session(self, token):
+        self.db.execute("DELETE FROM lab_auth_sessions WHERE token_hash=%s", (token,))
+
+    @contextmanager
+    def session_lock(self, sid):
+        # Advisory locks coordinate all app processes sharing this database.
+        # The lock is released if the connection or process dies.
+        with self.db.conn() as c:
+            locked = c.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (str(sid),)).fetchone()[0]
+            if not locked:
+                raise Conflict(sid)
+            try:
+                yield
+            finally:
+                c.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (str(sid),))
+
+    def claim_sql(self, sid, call_id):
+        with self.db.conn() as c:
+            row = c.execute("INSERT INTO lab_sql_claims(session_id, call_id) VALUES (%s, %s)"
+                            " ON CONFLICT DO NOTHING RETURNING call_id", (sid, call_id)).fetchone()
+            if not row:
+                raise Conflict(sid)
+
     def _one(self, sql, params=()):
         rows = self.db.query(sql, params)
         return rows[0] if rows else None
 
     # --- 결과·감사 ---------------------------------------------------------------------
-    def save_result(self, session_id, sql, columns, rows, truncated):
+    def save_result(self, session_id, sql, columns, rows, truncated, metadata=None):
         rid = str(uuid.uuid4())
-        self.db.execute("INSERT INTO lab_results(id, session_id, sql, columns, rows, truncated)"
-                        " VALUES (%s, %s, %s, %s, %s, %s)",
-                        (rid, session_id, sql, json.dumps(columns, ensure_ascii=False),
-                         json.dumps(rows, ensure_ascii=False, default=str), truncated))
+        with self.db.conn() as c:
+            cur = c.execute("INSERT INTO lab_results(id, session_id, sql, columns, rows, truncated, metadata)"
+                            " SELECT %s,id,%s,%s,%s,%s,%s FROM lab_sessions WHERE id=%s AND owner_id=%s",
+                            (rid, sql, json.dumps(columns, ensure_ascii=False),
+                             json.dumps(rows, ensure_ascii=False, default=str), truncated, json.dumps(metadata or {}),
+                             session_id, current_principal().username))
+            if cur.rowcount != 1:
+                raise NotFound(session_id)
         return rid
 
     def get_result(self, rid):
-        r = self._one("SELECT id, session_id, sql, columns, rows, truncated FROM lab_results WHERE id=%s", (rid,))
+        r = self._one("SELECT r.id,r.session_id,r.sql,r.columns,r.rows,r.truncated,r.metadata FROM lab_results r"
+                      " JOIN lab_sessions s ON s.id=r.session_id WHERE r.id=%s AND s.owner_id=%s",
+                      (rid, current_principal().username))
         if not r:
             raise NotFound(rid)
         return {"id": str(r[0]), "session_id": str(r[1]), "sql": r[2], "columns": r[3], "rows": r[4],
-                "truncated": r[5]}
+                "truncated": r[5], "metadata": r[6] or {}}
 
     def audit(self, session_id, sql, approved, edited=False, row_count=None, ms=None, error=None):
-        self.db.execute("INSERT INTO lab_audit(session_id, sql, approved, edited, row_count, ms, error)"
-                        " VALUES (%s,%s,%s,%s,%s,%s,%s)", (session_id, sql, approved, edited, row_count, ms, error))
+        actor = current_principal().username
+        with self.db.conn() as c:
+            cur = c.execute("INSERT INTO lab_audit(session_id,sql,approved,edited,row_count,ms,error,actor_id,sql_hash)"
+                            " SELECT id,%s,%s,%s,%s,%s,%s,%s,%s FROM lab_sessions WHERE id=%s AND owner_id=%s",
+                            (sql, approved, edited, row_count, ms, error, actor,
+                             hashlib.sha256(sql.encode()).hexdigest(), session_id, actor))
+            if cur.rowcount != 1:
+                raise NotFound(session_id)
 
     def audits_for(self, session_id):
+        self.load_session(session_id)
         rows = self.db.query("SELECT sql, approved, edited, row_count, ms, error, at FROM lab_audit"
                              " WHERE session_id=%s ORDER BY id", (session_id,))
         return [{"sql": r[0], "approved": r[1], "edited": r[2], "row_count": r[3], "ms": r[4],
@@ -196,8 +433,8 @@ class PgStore:
     def create_session(self, state: AgentState, mode: str, kind="sql"):
         cols, stats = self._split(state)
         self.db.execute("INSERT INTO lab_sessions(id, kind, mode, question, status, stop_reason, answer,"
-                        " messages, pending, stats) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (state.id, kind, mode, *cols, stats))
+                        " messages, pending, stats, owner_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (state.id, kind, mode, *cols, stats, current_principal().username))
         return 0
 
     def load_session(self, sid):
@@ -206,7 +443,7 @@ class PgStore:
         except ValueError:
             raise NotFound(sid)
         r = self._one("SELECT id, question, status, stop_reason, answer, messages, pending, stats, mode, version"
-                      " FROM lab_sessions WHERE id=%s", (sid,))
+                      " FROM lab_sessions WHERE id=%s AND owner_id=%s", (sid, current_principal().username))
         if not r:
             raise NotFound(sid)
         d = {"id": str(r[0]), "question": r[1], "status": r[2], "stop_reason": r[3], "answer": r[4],
@@ -218,53 +455,60 @@ class PgStore:
         with self.db.conn() as c:
             cur = c.execute("UPDATE lab_sessions SET question=%s, status=%s, stop_reason=%s, answer=%s,"
                             " messages=%s, pending=%s, stats=%s, version=version+1, updated_at=now()"
-                            " WHERE id=%s AND version=%s", (*cols, stats, state.id, version))
+                            " WHERE id=%s AND version=%s AND owner_id=%s",
+                            (*cols, stats, state.id, version, current_principal().username))
             if cur.rowcount != 1:
                 raise Conflict(state.id)
         return version + 1
 
     def session_meta(self, sid):
-        r = self._one("SELECT mode, version, created_at, updated_at FROM lab_sessions WHERE id=%s", (sid,))
+        r = self._one("SELECT mode, version, created_at, updated_at FROM lab_sessions WHERE id=%s AND owner_id=%s",
+                      (sid, current_principal().username))
+        if not r:
+            raise NotFound(sid)
         return {"mode": r[0], "version": r[1], "created_at": r[2].isoformat(), "updated_at": r[3].isoformat()}
 
     def list_sessions(self, kind="sql", limit=30):
         rows = self.db.query("SELECT id, question, status, stop_reason, mode, (stats->>'cost')::float, updated_at"
-                             " FROM lab_sessions WHERE kind=%s ORDER BY updated_at DESC LIMIT %s", (kind, limit))
+                             " FROM lab_sessions WHERE kind=%s AND owner_id=%s ORDER BY updated_at DESC LIMIT %s",
+                             (kind, current_principal().username, limit))
         return [{"id": str(r[0]), "question": r[1], "status": r[2], "stop_reason": r[3], "mode": r[4],
                  "cost_usd": r[5] or 0, "updated_at": r[6].isoformat()} for r in rows]
 
     def save_trace(self, sid, records, stop_reason):
         from .harness.trace import persist
+        self.load_session(sid)
         with self.db.conn() as c:
             persist(c, sid, records, stop_reason)
 
     def delete_session(self, sid):
-        self.db.execute("DELETE FROM lab_sessions WHERE id=%s", (sid,))
+        self.db.execute("DELETE FROM lab_sessions WHERE id=%s AND owner_id=%s", (sid, current_principal().username))
 
     # --- 저장 쿼리 ------------------------------------------------------------------------
     def save_query(self, title, question, sql, verified=False):
         qid = str(uuid.uuid4())
-        r = self.db.query("INSERT INTO lab_saved_queries(id, title, question, sql, verified)"
-                          " VALUES (%s,%s,%s,%s,%s) RETURNING created_at", (qid, title, question, sql, verified))
+        r = self.db.query("INSERT INTO lab_saved_queries(id, title, question, sql, verified, owner_id)"
+                          " VALUES (%s,%s,%s,%s,%s,%s) RETURNING created_at",
+                          (qid, title, question, sql, verified, current_principal().username))
         return {"id": qid, "title": title, "question": question, "sql": sql, "verified": verified,
                 "created_at": r[0][0].isoformat()}
 
     def list_saved(self):
         rows = self.db.query("SELECT id, title, question, sql, verified, created_at FROM lab_saved_queries"
-                             " ORDER BY created_at DESC LIMIT 50")
+                             " WHERE owner_id=%s ORDER BY created_at DESC LIMIT 50", (current_principal().username,))
         return [{"id": str(r[0]), "title": r[1], "question": r[2], "sql": r[3], "verified": r[4],
                  "created_at": r[5].isoformat()} for r in rows]
 
     def delete_saved(self, qid):
-        self.db.execute("DELETE FROM lab_saved_queries WHERE id=%s", (qid,))
+        self.db.execute("DELETE FROM lab_saved_queries WHERE id=%s AND owner_id=%s", (qid, current_principal().username))
 
     # --- 평가 ------------------------------------------------------------------------------
-    def create_run(self, taskset, mode, config, config_hash, progress):
+    def create_run(self, taskset, mode, config, config_hash, progress, worker_id=None):
         rid = str(uuid.uuid4())
-        self.db.execute("INSERT INTO lab_eval_runs(id, taskset, mode, config, config_hash, status, progress)"
-                        " VALUES (%s,%s,%s,%s,%s,'running',%s)",
+        self.db.execute("INSERT INTO lab_eval_runs(id, taskset, mode, config, config_hash, status, progress, worker_id, heartbeat_at, owner_id)"
+                        " VALUES (%s,%s,%s,%s,%s,'running',%s,%s,now(),%s)",
                         (rid, taskset, mode, json.dumps(config, ensure_ascii=False), config_hash,
-                         json.dumps(progress)))
+                         json.dumps(progress), worker_id, current_principal().username))
         return rid
 
     def update_run(self, rid, progress=None, status=None, summary=None, cost_usd=None, error=None,
@@ -277,26 +521,42 @@ class PgStore:
                 vals.append(json.dumps(v, ensure_ascii=False, default=str) if enc else v)
         if finished:
             sets.append("finished_at=now()")
+        elif sets:
+            sets.append("heartbeat_at=now()")
         if sets:
-            self.db.execute(f"UPDATE lab_eval_runs SET {', '.join(sets)} WHERE id=%s", (*vals, rid))
+            self.db.execute(f"UPDATE lab_eval_runs SET {', '.join(sets)} WHERE id=%s AND owner_id=%s",
+                            (*vals, rid, current_principal().username))
+
+    def request_cancel(self, rid):
+        self.db.execute("UPDATE lab_eval_runs SET cancel_requested=true WHERE id=%s AND owner_id=%s AND status='running'",
+                        (rid, current_principal().username))
+
+    def is_cancel_requested(self, rid):
+        row = self._one("SELECT cancel_requested FROM lab_eval_runs WHERE id=%s AND owner_id=%s",
+                        (rid, current_principal().username))
+        return bool(row and row[0])
 
     def add_eval_result(self, rid, row):
+        self.get_run(rid)
         r = {k: row.get(k) for k in EVAL_FIELDS}
         self.db.execute(
             "INSERT INTO lab_eval_results(run_id, task_id, type, question, answer, result_ok, traj_ok, reason,"
-            " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events,"
+            " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (rid, r["task_id"], r["type"], r["question"], r["answer"], bool(r["result_ok"]), bool(r["traj_ok"]),
              r["reason"], r["stop_reason"], r["quadrant"], r["turns"] or 0, r["tokens"] or 0,
              r["cost_usd"] or 0, r["ms"] or 0, json.dumps(r["tools"] or []), json.dumps(r["held"] or []),
              r["attempts"] or 0, r["judge_ok"], json.dumps(r["trace"] or [], ensure_ascii=False, default=str),
-             json.dumps(r["events"] or [], ensure_ascii=False, default=str)))
+             json.dumps(r["events"] or [], ensure_ascii=False, default=str), r["sql_ok"], r["executed_sql"],
+             json.dumps(r["sql_result"], ensure_ascii=False, default=str) if r["sql_result"] is not None else None,
+             r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0))
 
     @staticmethod
     def _run(r):
         d = dict(zip(RUN_COLS, r))
         d["id"] = str(d["id"])
-        for k in ("started_at", "finished_at"):
+        for k in ("started_at", "finished_at", "heartbeat_at"):
             d[k] = d[k].isoformat() if d[k] else None
         return d
 
@@ -305,34 +565,40 @@ class PgStore:
             uuid.UUID(str(rid))
         except ValueError:
             raise NotFound(rid)
-        r = self._one(f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE id=%s", (rid,))
+        r = self._one(f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE id=%s AND owner_id=%s",
+                      (rid, current_principal().username))
         if not r:
             raise NotFound(rid)
         return self._run(r)
 
     def list_runs(self, limit=30):
         return [self._run(r) for r in self.db.query(
-            f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs ORDER BY started_at DESC LIMIT %s", (limit,))]
+            f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE owner_id=%s ORDER BY started_at DESC LIMIT %s",
+            (current_principal().username, limit))]
 
     def eval_results(self, rid):
+        self.get_run(rid)
         cols = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
                 "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-                "trace", "events")
+                "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
         rows = self.db.query(f"SELECT {', '.join(cols)} FROM lab_eval_results WHERE run_id=%s ORDER BY id", (rid,))
         return [dict(zip(cols, r)) for r in rows]
 
-    def set_baseline(self, rid, taskset, mode):
+    def set_baseline(self, rid, taskset, mode, selection_key=None):
         with self.db.conn() as c:
-            c.execute("UPDATE lab_eval_runs SET is_baseline=(id=%s) WHERE taskset=%s AND mode=%s",
-                      (rid, taskset, mode))
+            c.execute("UPDATE lab_eval_runs SET is_baseline=(id=%s) WHERE taskset=%s AND mode=%s"
+                      " AND config->>'selection_key'=%s AND owner_id=%s",
+                      (rid, taskset, mode, selection_key, current_principal().username))
 
-    def baseline_run(self, taskset, mode):
+    def baseline_run(self, taskset, mode, selection_key=None):
         r = self._one(f"SELECT {', '.join(RUN_COLS)} FROM lab_eval_runs WHERE is_baseline AND taskset=%s"
-                      " AND mode=%s LIMIT 1", (taskset, mode))
+                      " AND mode=%s AND config->>'selection_key'=%s AND owner_id=%s LIMIT 1",
+                      (taskset, mode, selection_key, current_principal().username))
         return self._run(r) if r else None
 
     def mark_interrupted_runs(self):
-        self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'")
+        self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'"
+                        " AND COALESCE(heartbeat_at, started_at) < now() - interval '10 minutes'")
 
     def delete_run(self, rid):
-        self.db.execute("DELETE FROM lab_eval_runs WHERE id=%s", (rid,))
+        self.db.execute("DELETE FROM lab_eval_runs WHERE id=%s AND owner_id=%s", (rid, current_principal().username))

@@ -38,21 +38,24 @@ def config_diff(a: dict, b: dict) -> dict:
     return {k: [a.get(k), b.get(k)] for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)}
 
 
-def baseline_path(taskset: str, mode: str) -> Path:
-    return BASELINES / f"{taskset}.{mode}.json"
+def baseline_path(taskset: str, mode: str, selection_key: str | None = None) -> Path:
+    suffix = f".{selection_key[:12]}" if selection_key else ""
+    return BASELINES / f"{taskset}.{mode}{suffix}.json"
 
 
 def save_baseline(taskset, mode, result) -> Path:
     BASELINES.mkdir(exist_ok=True)
-    p = baseline_path(taskset, mode)
+    p = baseline_path(taskset, mode, result["summary"].get("selection_key"))
     data = {"taskset": taskset, "mode": mode, "config_hash": result["config_hash"], "config": result["config"],
-            "summary": {k: result["summary"].get(k) for k in (*KEYS, "n", "quadrants")},
+            "summary": {k: result["summary"].get(k) for k in (*KEYS, "n", "quadrants", "selection_key", "gold_hash", "snapshot")},
             "rows": [{k: r[k] for k in ("task_id", "type", "result_ok", "traj_ok", "reason")}
                      for r in result["rows"]]}
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return p
 
 
-def load_baseline(taskset, mode):
-    p = baseline_path(taskset, mode)
+def load_baseline(taskset, mode, selection_key=None):
+    p = baseline_path(taskset, mode, selection_key)
+    if not p.exists():
+        p = baseline_path(taskset, mode)  # legacy baseline is read but never silently compared
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None

@@ -9,12 +9,17 @@ from pathlib import Path
 from urllib.parse import urlparse, unquote
 
 import psycopg
+from psycopg import sql as pg_sql
 from psycopg_pool import ConnectionPool
 
 from . import config as _config  # noqa: F401  (루트 .env 로드)
 
 MIGRATIONS = Path(__file__).with_name("migrations")
 READER = "lab_reader"
+MAX_RESULT_BYTES = 1024 * 1024
+MAX_ROW_BYTES = 64 * 1024
+FETCH_BATCH_ROWS = 8
+MAX_SAFE_INTEGER = 2**53 - 1
 
 
 class SqlError(Exception):
@@ -32,18 +37,26 @@ def conninfo_from_env(env=os.environ) -> str:
         user, password = env.get("DB_USER", "postgres"), env.get("DB_PASSWORD", "")
         dbname = env.get("DB_DATABASE", "postgres")
     local = host in ("127.0.0.1", "localhost", "::1")
-    mode = (env.get("DB_SSL") or ("false" if local else "require")).lower()
-    sslmode = "disable" if mode in ("false", "disable") else "require"
+    mode = (env.get("DB_SSL") or ("false" if local else "verify-full")).lower()
+    if mode not in ("false", "disable", "require", "verify-full"):
+        raise ValueError("DB_SSL은 false, require 또는 verify-full이어야 한다")
+    if not local and mode in ("false", "disable"):
+        raise ValueError("원격 DB 연결에는 서버 인증서 검증이 필요하다")
+    sslmode = "disable" if mode in ("false", "disable") else ("require" if local and mode == "require" else "verify-full")
+    kwargs = dict(host=host, port=port, user=user, password=password, dbname=dbname,
+                  sslmode=sslmode, application_name="agent-lab")
     if env.get("DB_SSL_CA"):
-        sslmode = f"verify-full sslrootcert={env['DB_SSL_CA']}"
-    return psycopg.conninfo.make_conninfo(
-        host=host, port=port, user=user, password=password, dbname=dbname
-    ) + f" sslmode={sslmode} application_name=agent-lab"
+        kwargs.update(sslmode="verify-full", sslrootcert=env["DB_SSL_CA"])
+    return psycopg.conninfo.make_conninfo(**kwargs)
 
 
 def jsonable(v):
     if isinstance(v, Decimal):
-        return int(v) if v == v.to_integral_value() else float(v)
+        if v.is_finite() and v == v.to_integral_value() and abs(v) <= MAX_SAFE_INTEGER:
+            return int(v)
+        return format(v, "f") if v.is_finite() else str(v)
+    if isinstance(v, int) and not isinstance(v, bool) and abs(v) > MAX_SAFE_INTEGER:
+        return str(v)
     if isinstance(v, (date, datetime)):
         return v.isoformat()
     if isinstance(v, (bytes, memoryview)):
@@ -72,6 +85,15 @@ class Database:
 
     def close(self):
         self.pool.close()
+
+    @contextmanager
+    def evaluation_snapshot(self):
+        """Pin one read-only snapshot for agent SQL and gold SQL during an evaluation."""
+        with self.pool.connection() as exporter:
+            with exporter.transaction():
+                exporter.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                snapshot = exporter.execute("SELECT pg_export_snapshot()").fetchone()[0]
+                yield _SnapshotDatabase(self, snapshot)
 
     def ping(self):
         with self.pool.connection() as c:
@@ -123,10 +145,28 @@ class Database:
         text = f"SELECT * FROM ({body}) AS _lab_q LIMIT {int(limit) + 1}" if wrap else body
         t0 = time.perf_counter()
         with self._reader(timeout_ms) as c:
-            cur = c.execute(text, params)
-            cols = [d.name for d in cur.description] if cur.description else []
-            rows = [[jsonable(v) for v in r] for r in cur.fetchall()] if cur.description else []
-        truncated = wrap and len(rows) > limit
+            # A server cursor fetches bounded batches before enforcing byte limits.
+            with c.cursor(name=f"lab_{time.monotonic_ns()}") as cur:
+                cur.execute(text, params)
+                batch = cur.fetchmany(FETCH_BATCH_ROWS)
+                cols = [d.name for d in cur.description] if cur.description else []
+                rows, total_bytes = [], 0
+                while batch:
+                    if (time.perf_counter() - t0) * 1000 > timeout_ms:
+                        raise SqlError("조회 결과를 가져오는 시간이 초과되었다. 조건을 좁힌다")
+                    for row in batch:
+                        values = [jsonable(v) for v in row]
+                        size = len(json.dumps(values, ensure_ascii=False, default=str).encode("utf-8"))
+                        total_bytes += size
+                        if size > MAX_ROW_BYTES or total_bytes > MAX_RESULT_BYTES:
+                            raise SqlError("조회 결과가 크기 제한을 넘었다. 조건을 좁히거나 집계한다")
+                        rows.append(values)
+                        if len(rows) > limit:
+                            break
+                    if len(rows) > limit:
+                        break
+                    batch = cur.fetchmany(FETCH_BATCH_ROWS)
+        truncated = len(rows) > limit
         return {"columns": cols, "rows": rows[:limit], "truncated": truncated,
                 "ms": round((time.perf_counter() - t0) * 1000)}
 
@@ -157,3 +197,22 @@ class Database:
             return {r[0]: r[1] for r in self.query("SELECT id, description FROM asset_metadata")}
         except psycopg.Error:
             return {}
+
+
+class _SnapshotDatabase(Database):
+    def __init__(self, db, snapshot):
+        self.pool, self.snapshot = db.pool, snapshot
+        self.privacy_results = set()
+
+    @contextmanager
+    def _reader(self, timeout_ms):
+        with self.pool.connection() as c:
+            try:
+                with c.transaction():
+                    c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    c.execute(pg_sql.SQL("SET TRANSACTION SNAPSHOT {} ").format(pg_sql.Literal(self.snapshot)))
+                    c.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)};"
+                              f" SET LOCAL ROLE {READER}; SET LOCAL search_path = lab")
+                    yield c
+            except psycopg.Error as e:
+                raise SqlError(_message(e)) from None

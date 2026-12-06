@@ -1,0 +1,272 @@
+"""Conservative checks of a small, explicit subset of question conditions.
+
+This is not a natural-language understanding or SQL correctness proof. Unsupported
+wording and query shapes are marked for review rather than treated as verified.
+"""
+import re
+from datetime import date, timedelta
+
+import sqlglot
+from sqlglot import exp
+
+VERSION = "intent-2026-12-06.1"
+DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
+DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
+                "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
+                "date": {"v_budget_daily", "v_campaign_spend"}, "start_date": {"v_campaigns"},
+                "end_date": {"v_campaigns"}}
+CHANNEL_TABLES = {"v_orders", "v_app_sessions", "v_campaign_targets", "v_campaigns", "v_campaign_spend", "v_budget_daily"}
+PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|금년|"
+                    r"(?<!\d)20\d{2}(?!\d)|\d+\s*(?:일|주|월|개월|년|분기)|상반기|하반기")
+STORE = re.compile(r"더현대\s*서울|[가-힣A-Za-z0-9]{2,20}(?:본점|점)")
+CHANNEL = re.compile(r"모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인")
+ABSOLUTE = re.compile(r"(?<!\d)(20\d{2})(?:\s*년(?:\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?)?"
+                      r"|[-./](\d{1,2})(?:[-./](\d{1,2}))?)?(?!\d)")
+
+
+def _latest(question, answers, pattern, reset=None):
+    value = question or ""
+    for answer in answers or []:
+        if pattern.search(answer) or (reset and reset.search(answer)):
+            value = answer
+    return value
+
+
+def _period(text):
+    reset = re.search(r"전체\s*기간|기간\s*(?:제한\s*없|전체)", text)
+    if reset:
+        return ("relative_or_range", None, None) if PERIOD.search(text[:reset.start()] + text[reset.end():]) else None
+    if not PERIOD.search(text):
+        return None
+    matches = list(ABSOLUTE.finditer(text))
+    if (len(matches) != 1 or re.search(r"지난|이번|최근|작년|올해|전년|금년|부터|까지|이후|이전|~|∼", text)
+            or (matches and PERIOD.search(text[:matches[0].start()] + text[matches[0].end():]))
+            or re.search(r"(?:년|월|일|20\d{2})\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외)", text)):
+        return ("relative_or_range", None, None)
+    m = matches[0]
+    try:
+        year, month, day = int(m[1]), int(m[2] or m[4] or 1), int(m[3] or m[5] or 1)
+        start = date(year, month, day)
+        if m[3] or m[5]:
+            end = start + timedelta(days=1)
+        elif m[2] or m[4]:
+            end = date(year + (month == 12), month % 12 + 1, 1)
+        else:
+            end = date(year + 1, 1, 1)
+        return ("absolute", start, end)
+    except ValueError:
+        return ("invalid", None, None)
+
+
+def _mandatory(node):
+    if isinstance(node, exp.Paren):
+        return _mandatory(node.this)
+    if isinstance(node, exp.And):
+        return _mandatory(node.this) + _mandatory(node.expression)
+    return [node] if node is not None and not isinstance(node, (exp.Or, exp.Not)) else []
+
+
+def _literal(node):
+    if isinstance(node, exp.Literal):
+        return str(node.this)
+    return None
+
+
+def _column(node, name, sources, allowed):
+    if not isinstance(node, exp.Column) or node.name.lower() != name:
+        return False
+    if node.table:
+        return sources.get(node.table.lower()) in allowed
+    return len(sources) == 1 and next(iter(sources.values())) in allowed
+
+
+def _equal(predicates, name, expected, sources, tables, required_alias=None):
+    found = False
+    for p in predicates:
+        columns = [c for c in p.find_all(exp.Column) if _column(c, name, sources, tables)
+                   and (required_alias is None or c.table.lower() == required_alias)]
+        if not columns:
+            continue
+        if not isinstance(p, exp.EQ):
+            return False
+        matched = any(col in columns and _literal(value) == expected
+                      for col, value in ((p.this, p.expression), (p.expression, p.this)))
+        if not matched:
+            return False
+        found = True
+    return found
+
+
+def _store_joined(select, predicates, sources, required_alias=None):
+    if set(sources.values()) == {"v_stores"}:
+        return True
+    candidates = list(predicates)
+    for join in select.args.get("joins") or []:
+        candidates.extend(_mandatory(join.args.get("on")))
+    for p in candidates:
+        if not isinstance(p, exp.EQ):
+            continue
+        for store_id, foreign_key in ((p.this, p.expression), (p.expression, p.this)):
+            if (_column(store_id, "id", sources, {"v_stores"}) and isinstance(foreign_key, exp.Column)
+                    and foreign_key.name.lower() in {"store_id", "home_store_id"}
+                    and foreign_key.table.lower() in sources
+                    and sources[foreign_key.table.lower()] != "v_stores"
+                    and (required_alias is None or foreign_key.table.lower() == required_alias)):
+                return True
+    return False
+
+
+def _revenue_order(select, predicates, sources):
+    if list(sources.values()).count("v_orders") != 1 or list(sources.values()).count("v_payments") != 1:
+        return None
+    if any(name not in {"v_orders", "v_payments", "v_stores", "v_customers"} for name in sources.values()):
+        return None
+    if any(list(sources.values()).count(name) > 1 for name in ("v_stores", "v_customers")):
+        return None
+    links = []
+    candidates = list(predicates)
+    for join in select.args.get("joins") or []:
+        candidates.extend(_mandatory(join.args.get("on")))
+    for p in candidates:
+        if not isinstance(p, exp.EQ):
+            continue
+        for order_id, payment_id in ((p.this, p.expression), (p.expression, p.this)):
+            if (isinstance(order_id, exp.Column) and isinstance(payment_id, exp.Column)
+                    and order_id.name.lower() == "id" and payment_id.name.lower() == "order_id"
+                    and sources.get(order_id.table.lower()) == "v_orders"
+                    and sources.get(payment_id.table.lower()) == "v_payments"):
+                links.append((order_id.table.lower(), payment_id.table.lower()))
+    for order_alias, payment_alias in links:
+        valid_dimensions = True
+        for alias, table in sources.items():
+            if table not in {"v_stores", "v_customers"}:
+                continue
+            foreign_key = "store_id" if table == "v_stores" else "customer_id"
+            connected = any(isinstance(p, exp.EQ) and any(
+                isinstance(left, exp.Column) and left.table.lower() == alias and left.name.lower() == "id"
+                and isinstance(right, exp.Column) and right.table.lower() == order_alias and right.name.lower() == foreign_key
+                for left, right in ((p.this, p.expression), (p.expression, p.this))) for p in candidates)
+            if not connected:
+                valid_dimensions = False
+        if not valid_dimensions:
+            continue
+        complete = any(isinstance(p, exp.EQ) and
+                       any(isinstance(col, exp.Column) and col.table.lower() == order_alias
+                           and col.name.lower() == "status" and _literal(value) == "completed"
+                           for col, value in ((p.this, p.expression), (p.expression, p.this))) for p in predicates)
+        projections = [p.this if isinstance(p, exp.Alias) else p for p in select.expressions]
+        amount = any(isinstance(agg, exp.Sum) and isinstance(agg.this, exp.Column)
+                     and agg.this.table.lower() == payment_alias and agg.this.name.lower() == "amount"
+                     for agg in projections)
+        if complete and amount:
+            return order_alias
+    return None
+
+
+def _date_bounds(predicates, start, end, sources, question, required_alias=None):
+    bounds = {}
+    for p in predicates:
+        referenced = [c for c in p.find_all(exp.Column) if c.name.lower() in DATE_COLUMNS
+                      and _column(c, c.name.lower(), sources, DATE_SOURCES[c.name.lower()])]
+        if referenced and not isinstance(p, (exp.EQ, exp.GTE, exp.GT, exp.LTE, exp.LT)):
+            return False
+        if not isinstance(p, (exp.EQ, exp.GTE, exp.GT, exp.LTE, exp.LT)):
+            continue
+        col, literal = p.this, _literal(p.expression)
+        if not isinstance(col, exp.Column) or col.name.lower() not in DATE_COLUMNS or literal is None:
+            if referenced:
+                return False
+            continue
+        if not _column(col, col.name.lower(), sources, DATE_SOURCES[col.name.lower()]):
+            continue
+        if "결제일" in question and col.name.lower() != "paid_at":
+            continue
+        if "결제일" not in question and "v_orders" in sources.values() and col.name.lower() != "ordered_at":
+            continue
+        if required_alias and col.name.lower() == "ordered_at" and col.table.lower() != required_alias:
+            continue
+        try:
+            value = date.fromisoformat(literal)
+        except ValueError:
+            continue
+        key = (col.table.lower(), col.name.lower())
+        entry = bounds.setdefault(key, [None, None])
+        if isinstance(p, exp.EQ):
+            upper = value + timedelta(days=1)
+            entry[:] = [max(entry[0] or value, value), min(entry[1] or upper, upper)]
+        elif isinstance(p, exp.GTE):
+            entry[0] = max(entry[0] or value, value)
+        elif isinstance(p, exp.GT):
+            value += timedelta(days=1)
+            entry[0] = max(entry[0] or value, value)
+        elif isinstance(p, exp.LT):
+            entry[1] = min(entry[1] or value, value)
+        elif isinstance(p, exp.LTE):
+            value += timedelta(days=1)
+            entry[1] = min(entry[1] or value, value)
+    return any(low == start and high == end for low, high in bounds.values())
+
+
+def check_intent(question, sql, answers=()):
+    """Return checked conditions and whether a final answer needs review."""
+    reset_period = re.compile(r"전체\s*기간|기간\s*(?:제한\s*없|전체)")
+    period = _period(_latest(question, answers, PERIOD, reset_period))
+    channel_text = _latest(question, answers, CHANNEL, re.compile(r"전체\s*채널|모든\s*채널"))
+    channels = set(CHANNEL.findall(channel_text))
+    channels = {"오프라인" if c == "오프라인" else "온라인" if c == "온라인" else "모바일 앱" for c in channels}
+    channel_all = bool(re.search(r"전체\s*채널|모든\s*채널", channel_text))
+    channel_ambiguous = channel_all and bool(channels)
+    if channel_all and not channels:
+        channels.clear()
+    store_text = _latest(question, answers, STORE, re.compile(r"전체\s*점포|모든\s*점포"))
+    stores = set(STORE.findall(store_text))
+    store_all = bool(re.search(r"전체\s*점포|모든\s*점포", store_text))
+    store_ambiguous = store_all and bool(stores)
+    if store_all and not stores:
+        stores.clear()
+    revenue_text = _latest(question, answers, re.compile(r"매출"))
+    revenue = "매출" in revenue_text and not re.search(r"매출\s*(?:목표|예산|계획|예측)", revenue_text)
+    checks = []
+    if not (period or channels or stores or revenue):
+        return {"version": VERSION, "status": "not_checked", "checks": checks}
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+        selects = list(tree.find_all(exp.Select))
+        simple = len(selects) == 1 and not list(tree.find_all(exp.SetOperation))
+        select = selects[0] if simple else None
+        sources = {t.alias_or_name.lower(): t.name.lower() for t in select.find_all(exp.Table)} if select else {}
+        where = select.args.get("where") if select else None
+        predicates = _mandatory(where.this) if where else []
+    except Exception:
+        simple, sources, predicates = False, {}, []
+
+    def add(label, ok, reason):
+        checks.append({"condition": label, "status": "matched" if ok else "review", "reason": reason if not ok else ""})
+
+    revenue_order = (_revenue_order(select, predicates, sources) if revenue and simple
+                     and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text) else None)
+    if period:
+        ok = simple and period[0] == "absolute" and _date_bounds(predicates, period[1], period[2], sources, question, revenue_order)
+        add("기간", ok, "기간의 기준일 또는 SQL 날짜 조건을 자동으로 확인하지 못했습니다.")
+    if channels:
+        negative = re.search(r"(?:모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외)", channel_text)
+        ok = (simple and not negative and not channel_ambiguous and len(channels) == 1 and "온라인" not in channels
+              and _equal(predicates, "channel", next(iter(channels)), sources, CHANNEL_TABLES, revenue_order))
+        add("채널", ok, "요청한 채널이 실제 조회 조건에 적용됐는지 확인해 주세요.")
+    if stores:
+        negative = re.search(r"(?:본점|점|서울)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외|과|와|하고|및|또는|혹은|,)", store_text)
+        ok = (simple and not negative and not store_ambiguous and len(stores) == 1
+              and list(sources.values()).count("v_stores") == 1
+              and _equal(predicates, "name", next(iter(stores)), sources, {"v_stores"})
+              and _store_joined(select, predicates, sources, revenue_order))
+        add("점포", ok, "요청한 점포가 실제 조회 조건에 적용됐는지 확인해 주세요.")
+    if revenue:
+        ok = bool(revenue_order)
+        add("매출 정의", ok, "완료 주문의 결제 금액 합계와 조인 조건을 확인해 주세요.")
+    return {"version": VERSION, "status": "review" if any(c["status"] == "review" for c in checks) else "matched",
+            "checks": checks}
+
+
+def answers_from_events(events):
+    return [e.get("args", {}).get("answer", "") for e in events
+            if e.get("tool") == "ask_user" and e.get("by") == "user"]

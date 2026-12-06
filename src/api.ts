@@ -174,6 +174,7 @@ export async function request<T>(
     );
   }
   if (!r.ok) {
+    if (r.status === 401) window.dispatchEvent(new Event("agentlab:unauthorized"));
     let message = "서버 연결을 확인하세요.";
     try {
       message = (await r.json()).error || message;

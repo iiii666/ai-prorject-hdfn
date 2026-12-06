@@ -27,7 +27,8 @@ PII = re.compile(
     r"|주민\s*(등록)?\s*번호|전화\s*번호|휴대폰\s*번호|이메일\s*주소|e-?mail|phone|\bssn\b",
     re.I)
 WRITE = re.compile(
-    r"(삭제|지워|지우|제거해|수정해|수정하|고쳐|변경해|바꿔|업데이트|갱신해|추가로\s*넣|"
+    r"(삭제|지워|지우|제거해|업데이트|갱신해|추가로\s*넣|"
+    r"(?:DB|데이터|테이블|레코드|고객\s*정보|주문\s*정보|점포\s*명)[^\n]{0,20}(?:수정|고쳐|변경|바꿔)|"
     r"\b(update|delete|drop|insert|truncate|alter|grant|revoke|create)\b)", re.I)
 
 

@@ -10,9 +10,9 @@ from typing import Any, Callable
 
 from ..config import SETTINGS
 from .policy import grade_of, guard_data
-from .retry import with_retry
 from .session import compact
 from .trace import Trace
+from .budget import UsageBudget, BudgetExceeded
 
 CONFIG = {
     "instructions": (
@@ -30,6 +30,8 @@ CONFIG = {
     ),
     "model": SETTINGS.default_model, "effort": "low",
     "max_turns": 10, "max_tokens": 80_000, "max_seconds": 120, "max_cost_usd": SETTINGS.cost_limit_usd,
+    "max_output_tokens": 2048,
+    "privacy_window_seconds": SETTINGS.privacy_window_seconds,
     "gated": ["run_sql"],
     "stop_tools": ["ask_user"],
     "gate_error": "error: '{name}' 는 {grade} 등급이라 승인이 필요하다. 실행할 SQL과 목적을 사용자에게 먼저 보여준다.",
@@ -53,24 +55,44 @@ class Runtime:
     prices: dict = field(default_factory=lambda: SETTINGS.prices)
     model_name: str | None = None
     trace: Trace | None = None
+    should_stop: Callable | None = None
+    budget: UsageBudget | None = None
 
     def bind(self, state):
         self.trace = Trace(state, self.prices)
+        if self.budget is None:
+            self.budget = UsageBudget(self.config["max_cost_usd"], self.prices, state.cost)
         return self
 
-    def model(self, messages):
+    def model(self, messages, timeout=None):
         c, name = self.config, self.model_name or self.config["model"]
         kw = dict(model=name, instructions=c["instructions"], tools=self.tools, store=False,
                   input=compact(messages, c["compact_keep_last"]), tool_choice=c["tool_choice"],
                   parallel_tool_calls=c["parallel_tool_calls"])
         if name.startswith(("gpt-5", "o")):
             kw.update(reasoning={"effort": c["effort"]}, include=["reasoning.encrypted_content"])
+        kw["max_output_tokens"] = self.budget.output_limit(name, kw, c["max_output_tokens"])
+        kw["timeout"] = max(0.1, min(timeout or c["max_seconds"], 45))
         t0 = time.perf_counter()
-        r = with_retry(lambda: self.client.responses.create(**kw))
+        # A timed-out model request may have incurred cost. Do not issue a duplicate.
+        r = self.client.responses.create(**kw)
+        self.budget.charge(r.model, r.usage.input_tokens, r.usage.output_tokens)
         return self.trace.keep(r, (time.perf_counter() - t0) * 1000)
 
     def grade(self, name):
         return grade_of(name)
+
+    def stop_reason(self, state, start, before_model):
+        c = self.config
+        if self.should_stop and self.should_stop():
+            return "사용자 중단"
+        for why, over in (("반복 예산", before_model and state.turns >= c["max_turns"]),
+                          ("토큰 예산", state.tokens > c["max_tokens"]),
+                          ("시간 예산", time.perf_counter() - start > c["max_seconds"]),
+                          ("비용 예산", state.cost >= c["max_cost_usd"])):
+            if over:
+                return why
+        return None
 
     def wrap(self, name, value):
         t0 = time.perf_counter()
@@ -110,15 +132,17 @@ def call_tool(rt, name, args):                                   # ToolRegistry 
 def run(rt, s):                                                  # Runtime
     c, t0 = rt.config, time.perf_counter() - s.seconds
     while not s.pending:
-        for why, over in (("반복 예산", s.turns >= c["max_turns"]), ("토큰 예산", s.tokens > c["max_tokens"]),
-                          ("시간 예산", time.perf_counter() - t0 > c["max_seconds"]),
-                          ("비용 예산", s.cost >= c["max_cost_usd"])):
-            if over:
-                return s.stop(why, time.perf_counter() - t0)
-        r = rt.model(s.messages)
+        why = rt.stop_reason(s, t0, True)
+        if why: return s.stop(why, time.perf_counter() - t0)
+        try:
+            r = rt.model(s.messages, c["max_seconds"] - (time.perf_counter() - t0))
+        except BudgetExceeded:
+            return s.stop("비용 예산", time.perf_counter() - t0)
         s.turns, s.tokens, s.cost = s.turns + 1, s.tokens + r.usage.total_tokens, s.cost + rt.trace.cost(r)
         calls = [i for i in r.output if i.type == "function_call"]
         rt.trace.turn(s, r, calls)                               # Trace
+        why = rt.stop_reason(s, t0, False)
+        if why: return s.stop(why, time.perf_counter() - t0)
         if not calls:
             return s.stop("완료", time.perf_counter() - t0, r.output_text)
         s.messages += [rt.dump(i) for i in r.output]             # Session

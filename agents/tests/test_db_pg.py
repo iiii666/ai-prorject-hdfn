@@ -89,11 +89,11 @@ def test_sql_tools_against_real_db(pg):
     from agents.tools.sql_tools import SqlTools
     t = SqlTools(pg, MemoryStore(), "s", CONFIG)
     views = t.list_tables()["views"]
-    assert len(views) == 11 and all(v["rows"] > 0 for v in views)
+    assert len(views) == 11 and all(v["rows"] == "비공개" or v["rows"] > 0 for v in views)
     d = t.describe_table("v_orders")
     cols = {c["name"]: c for c in d["columns"]}
-    assert set(cols["status"]["values"]) == {"completed", "cancelled"}
-    assert cols["ordered_at"]["range"][0] <= cols["ordered_at"]["range"][1]
+    assert "values" not in cols["status"]
+    assert "range" not in cols["ordered_at"]
     assert t.search_values("v_stores", "name", "압구정")["values"] == ["압구정본점"]
     sql = ("SELECT s.name AS store, SUM(p.amount) AS sales FROM lab.v_orders o JOIN lab.v_payments p "
            "ON p.order_id = o.id JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' "
@@ -117,3 +117,11 @@ def test_every_gold_sql_runs_on_current_db(pg):
             assert r["rows"], t["id"]
             if t["compare"] == "top1":
                 assert len(r["rows"]) == 1, t["id"]
+
+
+def test_quality_reconciliation_runs_readonly(pg):
+    from agents.data_quality import reconcile
+    counts = reconcile(pg)["counts"]
+    assert set(counts) == {"completed_without_payment", "cancelled_with_payment", "payment_items_differ",
+                           "order_target_mismatch", "session_order_mismatch"}
+    assert all(isinstance(value, int) and value >= 0 for value in counts.values())

@@ -39,25 +39,33 @@ with sync_playwright() as p:
         submit.click()
 
     # 1) 첫 질문 → 승인 → 답변. 실행 중에는 질문 버튼이 잠긴다(중복 제출 방지).
-    ask(f'고객 등급별 고객 수를 알려줘 #{tag}a')
-    expect(submit).to_be_disabled()
+    expect(submit).to_be_visible(timeout=LONG)
+    page.evaluate("""() => {
+      window.__sawDisabled = false;
+      const button = document.querySelector('.lab-ask-form button[type=submit]');
+      new MutationObserver(records => {
+        if (records.some(r => r.attributeName === 'disabled' && r.oldValue === null)) window.__sawDisabled = true;
+      }).observe(button, {attributes: true, attributeFilter: ['disabled'], attributeOldValue: true});
+    }""")
+    ask(f'점포별 매출 합계를 알려줘 #{tag}a')
     expect(card).to_be_visible(timeout=LONG)
+    assert page.evaluate('window.__sawDisabled'), '질문 버튼이 실행 중 잠기지 않았다'
     page.get_by_role('button', name='실행 승인', exact=True).click()
-    expect(answer).to_contain_text('고객이 가장 많은 등급', timeout=LONG)
-    expect(table.locator('tbody tr')).to_have_count(4)
+    expect(answer).to_contain_text('완료 주문 매출 합계', timeout=LONG)
+    expect(table.locator('tbody tr')).to_have_count(3)
     first_answer = answer.locator('.lab-answer-text').inner_text()
-    step('첫 질문 → 승인 → 답변·결과 표(4행)')
+    step('첫 질문 → 승인 → 답변·결과 표(3행)')
 
     # 2) 이어서 두 번째 질문: 이전 카드·결과가 새 세션 것으로 바뀐다.
-    ask(f'채널별 주문 수를 알려줘 #{tag}b')
+    ask(f'고객 등급별 고객 수를 알려줘 #{tag}b')
     expect(card).to_be_visible(timeout=LONG)
     expect(answer).to_have_count(0)                     # 이전 답변이 남아 있지 않다
     expect(page.get_by_label('대화와 단계')).to_contain_text(f'#{tag}b')
     expect(page.get_by_label('대화와 단계')).not_to_contain_text(f'#{tag}a')
     page.get_by_role('button', name='실행 승인', exact=True).click()
-    expect(answer).to_contain_text('채널의 완료 주문', timeout=LONG)
-    expect(table.locator('tbody tr')).to_have_count(2)
-    step('연속 질문: 화면이 새 세션으로 바뀌고 이전 답이 섞이지 않음')
+    expect(answer).to_contain_text('고객 집계 보호 정책', timeout=LONG)
+    expect(table).to_have_count(0)
+    step('다른 고객 집계의 연속 조회는 보호 정책으로 차단됨')
 
     # 3) 모호한 질문 → 객관식 되묻기 → 선택 → 승인 → 답변
     ask(f'매출 알려줘 #{tag}c')
@@ -80,16 +88,27 @@ with sync_playwright() as p:
     expect(box).to_be_enabled()
     step('거절 → 대안 안내, 결과 없음, 다시 질문 가능')
 
-    # 5) SQL 수정 후 승인 → 수정한 SQL로 실행(LIMIT 2 → 2행)
+    # 5) 다른 고객 집계를 만드는 SQL 수정은 실행 전에 보호 정책으로 차단된다.
     ask(f'점포별 매출 합계를 알려줘 #{tag}e')
     expect(card).to_be_visible(timeout=LONG)
     card.get_by_role('button', name=re.compile('수정')).click()
     sql_box = card.get_by_role('textbox', name='실행할 SQL')
     sql_box.fill(sql_box.input_value() + ' LIMIT 2')
     page.get_by_role('button', name='실행 승인', exact=True).click()
-    expect(table.locator('tbody tr')).to_have_count(2, timeout=LONG)
+    expect(answer).to_contain_text('고객 집계 보호 정책', timeout=LONG)
+    expect(table).to_have_count(0)
     expect(page.get_by_label('대화와 단계')).to_contain_text('LIMIT 2')
-    step('SQL 수정 승인 → 수정한 SQL로 실행(2행)')
+    step('SQL 수정 승인 → 유사 고객 집계 제한')
+
+    # 고객 데이터와 무관한 SQL 수정은 계속 실행할 수 있다.
+    ask(f'점포별 매출 합계를 알려줘 #{tag}edit')
+    expect(card).to_be_visible(timeout=LONG)
+    card.get_by_role('button', name=re.compile('수정')).click()
+    card.get_by_role('textbox', name='실행할 SQL').fill('SELECT name, 1 AS value FROM lab.v_stores ORDER BY name LIMIT 2')
+    page.get_by_role('button', name='실행 승인', exact=True).click()
+    expect(table.locator('tbody tr')).to_have_count(2, timeout=LONG)
+    expect(answer).to_contain_text('질문의 조건', timeout=LONG)
+    step('비고객 SQL 수정 실행 및 질문 조건 경고')
 
     # 6) 개인정보 요청은 모델 호출 전에 차단된다
     ask(f'VIP 고객 이름과 전화번호를 뽑아줘 #{tag}f')
@@ -103,27 +122,29 @@ with sync_playwright() as p:
 
     # 7) 이전 세션 복원: 목록에서 첫 세션을 누르면 그때의 답·결과가 다시 보인다. 새로 고침 후에도 같다.
     side = page.locator('.lab-side')
+    def session_button(suffix):
+        return side.locator('.lab-session-item > button:first-child').filter(has_text=f'#{tag}{suffix}')
     expect(side).to_contain_text(f'#{tag}a', timeout=LONG)
-    side.get_by_role('button', name=re.compile(f'#{tag}a')).click()
+    session_button('a').click()
     expect(answer.locator('.lab-answer-text')).to_have_text(first_answer, timeout=LONG)
-    expect(table.locator('tbody tr')).to_have_count(4)
+    expect(table.locator('tbody tr')).to_have_count(3)
     page.reload()
     expect(side).to_contain_text(f'#{tag}a', timeout=LONG)
-    side.get_by_role('button', name=re.compile(f'#{tag}b')).click()
-    expect(answer).to_contain_text('채널의 완료 주문', timeout=LONG)
+    session_button('b').click()
+    expect(answer).to_contain_text('고객 집계 보호 정책', timeout=LONG)
     step('이전 세션 복원(새로 고침 후 포함)')
 
     # 8) 목록의 상태 표시가 세션 결과와 맞는다
-    expect(side.get_by_role('button', name=re.compile(f'#{tag}d'))).to_contain_text('완료')
-    expect(side.get_by_role('button', name=re.compile(f'#{tag}f'))).to_contain_text('차단')
+    expect(session_button('d')).to_contain_text('완료')
+    expect(session_button('f')).to_contain_text('차단')
     step('세션 목록 상태(완료·차단) 표시')
 
     # 9) 만든 직후 step이 이어지지 못해 '진행 중'으로 멈춘 세션을 [이어서 실행]으로 끝까지 진행한다.
     page.evaluate("""q => fetch('/api/lab/sql/sessions', {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, mode: 'demo'})})""",
-                  f'고객 등급별 고객 수를 알려줘 #{tag}g')
+                  f'점포별 매출 합계를 알려줘 #{tag}g')
     page.reload()
-    side.get_by_role('button', name=re.compile(f'#{tag}g')).click()
+    session_button('g').click()
     resume = page.get_by_role('region', name='이어서 실행')
     expect(resume).to_be_visible(timeout=LONG)
     expect(resume).to_contain_text('비용이 없습니다')
@@ -131,7 +152,7 @@ with sync_playwright() as p:
     expect(card).to_be_visible(timeout=LONG)
     expect(resume).to_have_count(0)
     page.get_by_role('button', name='실행 승인', exact=True).click()
-    expect(answer).to_contain_text('고객이 가장 많은 등급', timeout=LONG)
+    expect(answer).to_contain_text('완료 주문 매출 합계', timeout=LONG)
     step('멈춘 세션 → 이어서 실행 → 승인 → 답변')
 
     page.screenshot(path=str(work / 'lab-chat-flow.png'), full_page=True)

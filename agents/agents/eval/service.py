@@ -1,13 +1,17 @@
 """평가 서비스: 예상 비용 안내 → 확인 → 백그라운드 실행(서버당 1건, 중단 가능) → 저장 → 기준선·비교(PLAN §5.4~5.5)."""
 import threading
+import uuid
+import time
 from collections import Counter
 
 from ..config import Settings
-from ..sql_agent import BadRequest, TooMany
+from ..auth import current_principal, set_principal, reset_principal
+from ..harness.budget import UsageBudget
+from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 from . import judge as J
 from .regress import check, config_diff, flipped
-from .runner import estimate, evaluate, list_tasksets, load_taskset, make_config, config_hash
+from .runner import estimate, evaluate, list_tasksets, load_taskset, make_config, config_hash, selection_key
 
 AUTO_APPROVE = "sqlguard 통과 읽기 쿼리만 자동 승인(D7) — 사람 승인 단계를 대신한다"
 
@@ -18,6 +22,7 @@ class EvalService:
         self.lock, self.threads, self.stops = threading.Lock(), {}, {}
         self.step_gate = step_gate      # 테스트용: 첫 문항 뒤에서 멈춰 진행 중 상태를 보게 한다
         self._client = client
+        self.worker_id = str(uuid.uuid4())
         self.store.mark_interrupted_runs()
 
     # --- 목록 ---------------------------------------------------------------------------
@@ -30,9 +35,12 @@ class EvalService:
 
     # --- 실행 ---------------------------------------------------------------------------
     def create(self, taskset, mode="demo", overrides=None, confirm=False, only=None):
+        if current_principal().role != "admin" and (overrides or {}).get("instructions"):
+            raise Forbidden("지시문 변경은 관리자만 할 수 있다.")
         try:
             tasks = load_taskset(taskset)
-            cfg = make_config(overrides)
+            cfg = make_config(overrides, self.settings.lower_model)
+            cfg["privacy_window_seconds"] = self.settings.privacy_window_seconds
         except ValueError as e:
             raise BadRequest(str(e))
         if mode not in ("demo", "live"):
@@ -43,60 +51,96 @@ class EvalService:
             tasks = [t for t in tasks if t["id"] in set(only)]
             if not tasks:
                 raise BadRequest("only에 해당하는 문항이 없다.")
-        est = estimate(tasks, mode, cfg, self.settings.prices)
+        key = selection_key(tasks, mode, cfg)
+        try:
+            est = estimate(tasks, mode, cfg, self.settings.prices)
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        est["cost_limit_usd"] = self.settings.eval_cost_limit_usd
         if not confirm:
             return {"confirm_required": True, "estimate": est, "taskset": taskset, "mode": mode,
                     "config_hash": config_hash(cfg, mode)}
+        if mode == "live" and est["cost_usd"] > self.settings.eval_cost_limit_usd:
+            raise BadRequest("예상 비용이 평가 전체 비용 한도를 넘는다. 문항을 줄이거나 한도를 확인한다.")
         with self.lock:
             if any(t.is_alive() for t in self.threads.values()):
                 raise TooMany("평가는 서버당 한 번에 1건만 실행한다. 진행 중인 실행이 끝난 뒤 다시 시도한다.")
-            run_id = self.store.create_run(taskset, mode, {k: cfg[k] for k in ("instructions", "model", "effort",
-                                           "max_turns")}, config_hash(cfg, mode), {"done": 0, "total": len(tasks)})
+            saved_config = {k: cfg[k] for k in ("instructions", "model", "effort", "max_turns", "judge_model",
+                            "judge_instructions_hash", "grading_version", "dataset")}
+            saved_config.update(selection_key=key, case_ids=sorted(t["id"] for t in tasks))
+            run_id = self.store.create_run(taskset, mode, saved_config, config_hash(cfg, mode),
+                                           {"done": 0, "total": len(tasks)}, worker_id=self.worker_id)
             stop = threading.Event()
-            th = threading.Thread(target=self._work, args=(run_id, tasks, mode, overrides or {}, stop), daemon=True)
+            th = threading.Thread(target=self._work_as, args=(current_principal(), run_id, tasks, mode,
+                                                              overrides or {}, stop), daemon=True)
             self.threads[run_id], self.stops[run_id] = th, stop
             th.start()
         return {**self.view(run_id), "estimate": est}
 
-    def _judge(self, mode):
+    def _judge(self, mode, budget):
         if mode == "live":
             from openai import OpenAI
-            return J.llm_judge(self._client or OpenAI(), self.settings.lower_model)
+            return J.llm_judge(self._client or OpenAI(max_retries=0), self.settings.lower_model,
+                               budget=budget, prices=self.settings.prices)
         return J.rule_judge
+
+    def _work_as(self, principal, run_id, tasks, mode, overrides, stop):
+        token = set_principal(principal)
+        try:
+            self._work(run_id, tasks, mode, overrides, stop)
+        finally:
+            reset_principal(token)
 
     def _work(self, run_id, tasks, mode, overrides, stop):
         cost = [0.0]
+        budget = UsageBudget(self.settings.eval_cost_limit_usd, self.settings.prices)
+        deadline = time.monotonic() + self.settings.eval_max_seconds
+
+        def stopped():
+            return stop.is_set() or self.store.is_cancel_requested(run_id) or time.monotonic() >= deadline
 
         def on_result(i, n, row):
             self.store.add_eval_result(run_id, row)
-            cost[0] += row["cost_usd"]
+            cost[0] = budget.used
             self.store.update_run(run_id, progress={"done": i, "total": n}, cost_usd=cost[0])
             if self.step_gate is not None:
                 self.step_gate.wait(20)
 
         try:
-            judge = self._judge(mode)
+            judge = self._judge(mode, budget)
             result = evaluate(tasks, self.db, mode, overrides, prices=self.settings.prices, client=self._client,
-                              judge=judge, on_result=on_result, should_stop=stop.is_set)
+                              judge=judge, on_result=on_result, should_stop=stopped,
+                              judge_model=self.settings.lower_model, fingerprint_key=self.store.evaluation_key(),
+                              budget=budget, privacy_window_seconds=self.settings.privacy_window_seconds)
             summary = result["summary"]
-            validation = J.validate(judge)
-            summary["judge"] = {k: validation[k] for k in ("accuracy", "distribution", "labels")}
+            if not stopped() and not summary.get("budget_exhausted"):
+                validation = J.validate(judge, should_stop=stopped)
+                summary["judge"] = {k: validation[k] for k in ("accuracy", "distribution", "labels")}
             judged = [r for r in result["rows"] if r.get("judge_ok") is not None]
-            summary["judge_agreement"] = (sum(r["judge_ok"] == r["result_ok"] for r in judged) / len(judged)
+            summary["judge_agreement"] = (sum(r["judge_ok"] == r["sql_ok"] for r in judged) / len(judged)
                                           if judged else None)
-            self.store.update_run(run_id, status="cancelled" if stop.is_set() else "done", summary=summary,
-                                  cost_usd=summary.get("cost_usd", cost[0]), finished=True)
+            summary["cost_usd"] = round(budget.used, 6)
+            if summary.get("n"):
+                summary["cost_per_task"] = round(budget.used / summary["n"], 6)
+                summary["success_per_usd"] = (round(sum(r["result_ok"] for r in result["rows"]) / budget.used, 2)
+                                                if budget.used else None)
+            timed_out = time.monotonic() >= deadline
+            status = "failed" if timed_out or summary.get("budget_exhausted") else ("cancelled" if stopped() else "done")
+            self.store.update_run(run_id, status=status, summary=summary, cost_usd=summary["cost_usd"],
+                                  error=("평가 전체 시간 한도를 넘었다" if timed_out else
+                                         "평가 비용 한도로 실행이 중단되었다" if summary.get("budget_exhausted") else None),
+                                  finished=True)
         except Exception as e:  # 실패도 기록해 화면이 원인을 보여 줄 수 있게 한다
-            self.store.update_run(run_id, status="failed", error=f"{type(e).__name__}: {e}"[:500], finished=True)
+            self.store.update_run(run_id, status="failed", cost_usd=round(budget.used, 6),
+                                  error=f"{type(e).__name__}: {e}"[:500], finished=True)
 
     def cancel(self, run_id):
         run = self.store.get_run(run_id)
         if run["status"] != "running":
             raise BadRequest("진행 중인 실행이 아니다.")
+        self.store.request_cancel(run_id)
         if run_id in self.stops:
             self.stops[run_id].set()
-        else:
-            self.store.update_run(run_id, status="cancelled", finished=True)
         return self.view(run_id)
 
     def wait(self, run_id, timeout=None):
@@ -106,31 +150,49 @@ class EvalService:
 
     # --- 기준선·비교 ------------------------------------------------------------------------
     def set_baseline(self, run_id):
+        if current_principal().role != "admin":
+            raise Forbidden("기준선 변경은 관리자만 할 수 있다.")
         run = self.store.get_run(run_id)
         if run["status"] != "done":
             raise BadRequest("끝난 실행만 기준선으로 지정할 수 있다.")
-        self.store.set_baseline(run_id, run["taskset"], run["mode"])
+        key = run["config"].get("selection_key")
+        if not key or not (run.get("summary") or {}).get("gold_hash"):
+            raise BadRequest("이전 평가에는 비교 근거가 없다. 다시 평가한 뒤 기준선으로 지정한다.")
+        self.store.set_baseline(run_id, run["taskset"], run["mode"], key)
         return self.view(run_id)
 
     def view(self, run_id):
+        self.store.mark_interrupted_runs()
         run = self.store.get_run(run_id)
         results = self.store.eval_results(run_id)
-        base = self.store.baseline_run(run["taskset"], run["mode"])
+        key = run["config"].get("selection_key")
+        base = self.store.baseline_run(run["taskset"], run["mode"], key) if key else None
         regression = None
+        warning = None
         if base and base["id"] != run_id and run.get("summary") and base.get("summary"):
-            regression = {"failed": check(run["summary"], base["summary"]),
-                          "flipped": flipped(self.store.eval_results(base["id"]), results),
-                          "config_diff": config_diff(base["config"], run["config"])}
+            if run["summary"].get("gold_hash") != base["summary"].get("gold_hash"):
+                warning = "평가 데이터가 달라 기준선과 비교할 수 없습니다."
+            else:
+                regression = {"failed": check(run["summary"], base["summary"]),
+                              "flipped": flipped(self.store.eval_results(base["id"]), results),
+                              "config_diff": config_diff(base["config"], run["config"])}
         return {**run, "results": results, "baseline_id": base["id"] if base else None,
-                "regression": regression, "auto_approve": AUTO_APPROVE}
+                "regression": regression, "comparison_warning": warning, "auto_approve": AUTO_APPROVE}
 
     def compare(self, a, b):
         ra, rb = self.store.get_run(a), self.store.get_run(b)
+        sa, sb = ra.get("summary") or {}, rb.get("summary") or {}
+        if (ra["status"] != "done" or rb["status"] != "done" or ra["taskset"] != rb["taskset"]
+                or ra["mode"] != rb["mode"] or not ra["config"].get("selection_key")
+                or ra["config"].get("selection_key") != rb["config"].get("selection_key")
+                or not sa.get("gold_hash") or sa.get("gold_hash") != sb.get("gold_hash")):
+            raise BadRequest("평가 문항·판정 기준 또는 데이터가 달라 비교할 수 없다.")
         return {"a": ra, "b": rb, "config_diff": config_diff(ra["config"], rb["config"]),
                 "flipped": flipped(self.store.eval_results(a), self.store.eval_results(b)),
                 "regression": check(rb.get("summary") or {}, ra.get("summary") or {})}
 
     def runs(self):
+        self.store.mark_interrupted_runs()
         return self.store.list_runs()
 
 

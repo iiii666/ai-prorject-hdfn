@@ -1,6 +1,7 @@
 """OpenAI Responses API를 흉내 내는 가짜 클라이언트. 테스트와 샘플 시연(demo) 모드에서 쓴다."""
 import itertools
 import json
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -115,10 +116,13 @@ SCENARIOS = [
      "sql": "SELECT grade, COUNT(*) AS customer_count FROM lab.v_customers GROUP BY grade ORDER BY customer_count DESC",
      "answer": "고객이 가장 많은 등급은 {r0}({v0}명)입니다. 등급 {n}개 결과를 표로 확인하세요."},
     {"keys": ("채널",), "view": "v_orders", "label": "채널별 주문 수",
-     "sql": "SELECT channel, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_orders, "
-            "SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_orders "
-            "FROM lab.v_orders GROUP BY channel ORDER BY completed_orders DESC",
-     "answer": "{r0} 채널의 완료 주문이 {v0}건으로 가장 많고, 취소 주문은 {v1}건입니다."},
+     "sql": "WITH order_groups AS (SELECT channel, status, COUNT(*) AS n FROM lab.v_orders "
+            "GROUP BY channel, status) SELECT channel, "
+            "MAX(CASE WHEN status = 'completed' THEN n END) AS completed_orders, "
+            "MAX(CASE WHEN status = 'cancelled' THEN n END) AS cancelled_orders "
+            "FROM order_groups GROUP BY channel ORDER BY completed_orders DESC",
+     "answer": "{r0} 채널의 완료 주문은 {v0}건, 취소 주문은 {v1}건입니다. 전체 결과는 표에서 확인하세요.",
+     "detail": "channel"},
     {"keys": ("캠페인",), "view": "v_campaign_targets", "label": "캠페인별 대상 고객 수",
      "sql": "SELECT c.name AS campaign, COUNT(DISTINCT t.customer_id) AS target_customers "
             "FROM lab.v_campaigns c JOIN lab.v_campaign_targets t ON t.campaign_id = c.id "
@@ -126,6 +130,8 @@ SCENARIOS = [
      "answer": "대상 고객이 가장 많은 캠페인은 '{r0}'({v0}명)입니다. 상위 {n}개를 표로 확인하세요."},
 ]
 DEMO_OPTIONS = ["점포별 매출", "월별 매출 추이", "채널별 주문 수", "고객 등급별 고객 수"]
+UNSUPPORTED_PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|"
+                                r"\b20\d{2}\b|\d+\s*(?:일|주|개월|년)")
 
 
 def _match(text_):
@@ -159,8 +165,14 @@ class DemoModel:
         outs = {m["call_id"]: m["output"] for m in items if m.get("type") == "function_call_output"}
         names = [c["name"] for c in calls]
         asked = [outs.get(c["call_id"], "") for c in calls if c["name"] == "ask_user"]
-        sc = _match(asked[-1] if asked else question) or (_match(question) if asked else None)
         usage = (len(json.dumps(items, ensure_ascii=False)) // 3 + 400, 60)
+        requested = asked[-1] if asked else question
+        if UNSUPPORTED_PERIOD.search(requested):
+            return FakeResponse(call("ask_user", question="샘플 시연은 요청한 기간을 적용할 수 없습니다. "
+                                                          "전체 기간 분석을 선택하거나 실제 AI 모드를 사용하세요.",
+                                     options=["전체 기간 점포별 매출", "월별 매출 추이", "전체 기간 채널별 주문 수",
+                                              "전체 고객 등급별 고객 수"]), usage, self.model)
+        sc = _match(requested) or (_match(question) if asked and not UNSUPPORTED_PERIOD.search(question) else None)
         if not sc:
             return FakeResponse(call("ask_user", question="어떤 기준으로 볼까요? 아래에서 골라 주세요.",
                                      options=DEMO_OPTIONS), usage, self.model)
@@ -185,6 +197,8 @@ class DemoModel:
         if not rows:
             return "데이터 없음: 조건에 맞는 결과가 없습니다."
         r = rows[0]
+        if sc.get("detail") == "channel" and (len(r) < 3 or r[1] is None or r[2] is None):
+            return "채널별 주문 현황은 표에서 확인하세요. 일부 결과는 고객 보호 기준에 따라 표시되지 않을 수 있습니다."
         detail = ""
         if sc.get("detail") == "grade_store":
             # 점포별로 묶어 모든 행을 설명한다. 결과에 있는 수치만 쓴다(출력 게이트).

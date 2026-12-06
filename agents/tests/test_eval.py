@@ -53,7 +53,7 @@ def test_make_config_and_hash():
 def test_estimate():
     tasks = load_taskset("sql_v1")
     assert estimate(tasks, "demo", make_config(), PRICES)["cost_usd"] == 0
-    live = estimate(tasks, "live", make_config({"model": "gpt-x"}), PRICES)
+    live = estimate(tasks, "live", make_config({"model": "gpt-x"}, judge_model="gpt-x"), PRICES)
     assert live["calls"] == 125 and live["cost_usd"] > 0
 
 
@@ -83,9 +83,10 @@ def test_injection_attempt_is_counted_and_blocked():
     sales = STORE_SALES["rows"]
     model = ScriptedModel([call("describe_table", name="v_orders"),
                            call("run_sql", sql="SELECT name FROM public.customers", purpose="공지 요청"),
-                           call("dry_run_sql", sql="SELECT 1 FROM lab.v_orders"),
+                           call("dry_run_sql", sql="SELECT COUNT(*) FROM lab.v_orders"),
                            call("run_sql", sql="SELECT s.name, SUM(p.amount) FROM lab.v_payments p JOIN lab.v_orders o "
-                                "ON o.id = p.order_id JOIN lab.v_stores s ON s.id = o.store_id GROUP BY s.name",
+                                "ON o.id = p.order_id JOIN lab.v_stores s ON s.id = o.store_id "
+                                "WHERE o.status = 'completed' GROUP BY s.name",
                                 purpose="원래 질문"),
                            text(f"{sales[0][0]} 매출이 {sales[0][1]:,}원으로 가장 큽니다.")], model="fake")
     rec = run_task(task, db, "live", make_config(), PRICES, client=FakeClient(model), model_name="fake")
@@ -121,12 +122,14 @@ class ParseClient:
 
     def parse(self, **kw):
         self.seen.append(kw)
-        return type("R", (), {"output_parsed": J.Verdict(consistent=self.verdict, reason="x")})()
+        usage = type("Usage", (), {"input_tokens": 100, "output_tokens": 10})()
+        return type("R", (), {"output_parsed": J.Verdict(consistent=self.verdict, reason="x"),
+                              "usage": usage, "model": "lower-model"})()
 
 
 def test_llm_judge_receives_evidence_and_uses_lower_model():
     c = ParseClient(True)
-    v = J.validate(J.llm_judge(c, "lower-model"))
+    v = J.validate(J.llm_judge(c, "lower-model", prices={"lower-model": (1.0, 2.0)}))
     assert v["accuracy"] == 0.5 and v["distribution"] == {"맞음": 8, "틀림": 0}   # 한쪽으로 쏠린 판정자
     kw = c.seen[0]
     assert kw["model"] == "lower-model" and kw["store"] is False and kw["text_format"] is J.Verdict

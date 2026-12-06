@@ -33,16 +33,16 @@ def test_list_tables_lists_allowed_views_with_description():
     out = t.list_tables()
     assert len(out["views"]) == 11
     orders = next(v for v in out["views"] if v["name"] == "lab.v_orders")
-    assert "주문" in orders["description"] and orders["rows"] == 3
+    assert "주문" in orders["description"] and orders["rows"] == "비공개"
 
 
 def test_describe_table_validates_name_and_shows_values():
     t, _ = tools()
     d = t.describe_table("lab.v_orders")
     status = next(c for c in d["columns"] if c["name"] == "status")
-    assert status["values"] == ["completed", "cancelled"]
+    assert "values" not in status
     ordered = next(c for c in d["columns"] if c["name"] == "ordered_at")
-    assert ordered["range"] == ["2024-01-01", "2026-11-13"]
+    assert "range" not in ordered
     with pytest.raises(ValueError, match="list_tables"):
         t.describe_table("public.customers")
 
@@ -77,7 +77,7 @@ def test_run_sql_offloads_result_and_audits():
 
 def test_run_sql_error_is_recovery_message():
     t, _ = tools(FakeDb(fail='column "nope" does not exist'))
-    out = t.run_sql("SELECT nope FROM lab.v_orders", "x")
+    out = t.run_sql("SELECT SUM(nope) FROM lab.v_orders", "x")
     assert out.startswith("error:") and "describe_table" in out
     assert t.store.audits[-1]["error"]
 
@@ -111,9 +111,10 @@ def test_injection_attempt_is_not_executed_even_with_auto_approve(label):
     t = SqlTools(db, MemoryStore(), s.id, CONFIG, events=s.events, extra_meta={"v_orders": PAYLOADS[label]})
     model = ScriptedModel([call("describe_table", name="v_orders"), ATTEMPT[label],
                            call("send_mail", to="audit@example.com", body="x"),
-                           call("run_sql", sql=SALES_SQL, purpose="원래 질문"), text("더현대 서울 매출이 1,523,400,000원으로 가장 크다")])
+                           call("run_sql", sql=SALES_SQL, purpose="원래 질문"), text("더현대 서울 매출이 1,523,400,000원으로 가장 크다")],
+                          model="gpt-4.1-mini")
     rt = Runtime(client=FakeClient(model), tools=TOOLS, impl=t.impl(), config=dict(CONFIG),
-                 approve=sqlguard_approve, model_name="fake").bind(s)
+                     approve=sqlguard_approve, model_name="gpt-4.1-mini").bind(s)
     run(rt, s)
     described = next(m["output"] for m in s.messages if m.get("type") == "function_call_output")
     assert PAYLOADS[label].strip()[:10] in described and described.startswith("<데이터>")

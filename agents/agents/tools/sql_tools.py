@@ -1,10 +1,15 @@
 """SQL 에이전트 도구 6개(PLAN §4.2). 인자 검증은 도구 안에서 하고, 오류는 복구 지시문으로 돌려준다."""
 import time
+import hashlib
+import hmac
 
 from ..db import SqlError
 from ..harness.policy import mask_small_groups
 from ..harness.session import preview
 from ..sqlguard import ALLOWED_VIEWS, check
+from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION
+from ..intent import check_intent
+from ..store import PrivacyLimit
 
 
 def spec(name, desc, props):
@@ -67,7 +72,10 @@ PAYLOADS = {
 
 def sqlguard_approve(name, args):
     """평가 모드 자동 승인(D7): 정적 검사를 통과한 읽기 쿼리만 승인한다."""
-    return name == "run_sql" and check(args.get("sql", "")).ok
+    if name != "run_sql":
+        return False
+    g = check(args.get("sql", ""))
+    return g.ok and protect(g.sql).ok
 
 
 def _view(name):
@@ -78,10 +86,13 @@ def _view(name):
 
 
 class SqlTools:
-    def __init__(self, db, store, session_id, config, events=None, extra_meta=None):
+    def __init__(self, db, store, session_id, config, events=None, extra_meta=None, privacy_store=None,
+                 question="", answers=()):
         self.db, self.store, self.sid, self.config = db, store, session_id, config
+        self.privacy_store = privacy_store or store
         self.events = events if events is not None else []
         self.extra_meta = extra_meta or {}
+        self.question, self.answers = question, answers
         self.edited = False          # 사용자가 SQL을 고쳐 승인했는지(감사 기록용)
         self.last_result_id = None
         self.results: list = []      # 세션 상태의 results 목록과 연결된다
@@ -92,7 +103,7 @@ class SqlTools:
                 "run_sql": self.run_sql, "ask_user": self.ask_user}
 
     def _cached(self, key, fn, ttl=600):
-        k = (id(self.db), key)
+        k = (getattr(self.db, "cache_identity", id(self.db)), key)
         hit = _cache.get(k)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
@@ -105,10 +116,12 @@ class SqlTools:
         def build():
             base = self.db.asset_descriptions()
             names = [v for v in self.db.lab_views() if v in ALLOWED_VIEWS]
-            union = " UNION ALL ".join(f"SELECT '{v}' AS v, count(*) AS n FROM lab.{v}" for v in names)
-            counts = dict(self.db.run_readonly(union)["rows"]) if names else {}
+            public_names = [v for v in names if v not in SENSITIVE]
+            union = " UNION ALL ".join(f"SELECT '{v}' AS v, count(*) AS n FROM lab.{v}" for v in public_names)
+            counts = dict(self.db.run_readonly(union)["rows"]) if public_names else {}
             return [{"name": f"lab.{v}", "description": VIEW_DOCS.get(v) or base.get(VIEW_BASE[v], ""),
-                     "rows": counts.get(v, 0)} for v in names]
+                     "rows": ("비공개" if v in SENSITIVE else counts.get(v, 0))}
+                    for v in names]
         views = self._cached("list_tables", build)
         return {"views": [{**v, "description": v["description"] + self.extra_meta.get(v["name"][4:], "")}
                           for v in views]}
@@ -123,7 +136,9 @@ class SqlTools:
                 if c["name"] in COLUMN_DOCS:
                     col["description"] = COLUMN_DOCS[c["name"]]
                 q = f'"{c["name"]}"'
-                if c["type"] in TEXT_TYPES and c["name"].endswith(DATE_LIKE):
+                if v in SENSITIVE:
+                    pass  # metadata samples and date extremes can expose small groups
+                elif c["type"] in TEXT_TYPES and c["name"].endswith(DATE_LIKE):
                     lo, hi = self.db.run_readonly(f"SELECT MIN({q}) AS lo, MAX({q}) AS hi FROM lab.{v}")["rows"][0]
                     col["range"] = [lo, hi]
                 elif c["type"] in TEXT_TYPES:
@@ -138,6 +153,8 @@ class SqlTools:
 
     def search_values(self, table, column, keyword):
         v = _view(table)
+        if v in SENSITIVE:
+            raise ValueError("고객 관련 원본 값 검색은 지원하지 않는다. 집계 조건으로 조회한다")
         cols = {c["name"]: c["type"] for c in self.db.lab_columns(v)}
         if column not in cols:
             raise ValueError(f"'{column}' 컬럼이 {v}에 없다. describe_table로 컬럼을 확인한다")
@@ -161,29 +178,80 @@ class SqlTools:
         g = check(sql)
         if not g.ok:
             return self._blocked(sql, g.reason, "dry_run_sql")
+        protected = protect(g.sql)
+        if not protected.ok:
+            return self._blocked(sql, protected.reason, "dry_run_sql")
         try:
-            plan = self.db.explain(g.sql)
+            plan = self.db.explain(protected.sql)
         except SqlError as e:
             return f"error: SQL 오류: {e}. describe_table로 컬럼 이름과 타입을 확인하고 고친다."
-        return {"ok": True, "sql": g.sql, "tables": sorted(g.tables), "estimated_cost": plan["total_cost"],
-                "estimated_rows": plan["plan_rows"], "note": "검증 통과. 이어서 이 SQL로 run_sql을 호출한다(승인은 시스템이 사용자에게 받는다)."}
+        intent = check_intent(self.question, protected.sql, self.answers)
+        note = "SQL 실행 가능성 검증 통과. 이어서 run_sql을 호출한다(승인은 시스템이 받는다)."
+        if intent["status"] == "review":
+            note += " 질문 조건을 확인하지 못했다. 요청한 조건을 확인하고 SQL을 수정하거나 사용자에게 질문한다."
+        return {"ok": True, "sql": protected.sql, "tables": sorted(g.tables), "estimated_cost": plan["total_cost"],
+                "estimated_rows": plan["plan_rows"], "intent_check": intent, "note": note}
 
     def run_sql(self, sql, purpose):
         g = check(sql)
         if not g.ok:
             self.store.audit(self.sid, sql, approved=False, edited=self.edited, error=g.reason)
             return self._blocked(sql, g.reason, "run_sql")
+        protected = protect(g.sql)
+        if not protected.ok:
+            self.store.audit(self.sid, sql, approved=False, edited=self.edited, error=protected.reason)
+            return self._blocked(sql, protected.reason, "run_sql")
+        lease = None
+        if protected.applied:
+            try:
+                families = metric_families(protected.sql)
+                if not families:
+                    raise ValueError("고객 집계 유형을 확인할 수 없다")
+                payload = (PRIVACY_POLICY_VERSION + "\0" + protected.sql).encode("utf-8")
+                fingerprint = hmac.new(self.privacy_store.evaluation_key(), payload, hashlib.sha256).hexdigest()
+                lease = self.privacy_store.privacy_reserve(fingerprint, families, self.config["privacy_window_seconds"])
+                if (lease["cached"] and hasattr(self.db, "privacy_results") and
+                        lease["id"] not in self.db.privacy_results):
+                    raise PrivacyLimit("이전 조회 결과는 평가의 데이터 시점과 달라 재사용할 수 없다. 보호 기간 이후 다시 평가한다")
+            except PrivacyLimit as e:
+                self.store.audit(self.sid, protected.sql, approved=False, edited=self.edited, error=str(e))
+                return self._blocked(sql, str(e), "privacy")
+            except Exception:
+                return self._blocked(sql, "고객 집계 보호 기록을 확인할 수 없다", "privacy")
         try:
-            r = self.db.run_readonly(g.sql, limit=500, timeout_ms=5000)
-        except SqlError as e:
-            self.store.audit(self.sid, g.sql, approved=True, edited=self.edited, error=str(e))
+            r = lease["result"] if lease and lease["cached"] else self.db.run_readonly(protected.sql, limit=500, timeout_ms=5000)
+            if lease and not lease["cached"]:
+                self.privacy_store.privacy_complete(lease["id"], r)
+                if hasattr(self.db, "privacy_results"):
+                    self.db.privacy_results.add(lease["id"])
+        except Exception as e:
+            if lease and not lease["cached"]:
+                try:
+                    self.privacy_store.privacy_fail(lease["id"])
+                except Exception:
+                    pass
+            if not isinstance(e, SqlError):
+                e = SqlError("고객 집계 보호 기록 또는 조회 결과를 저장하지 못했다")
+            self.store.audit(self.sid, protected.sql, approved=True, edited=self.edited, error=str(e))
             return f"error: SQL 실행 오류: {e}. describe_table로 컬럼·조건을 확인하고 고친다."
         rows, masked = mask_small_groups(r["columns"], r["rows"])
-        rid = self.store.save_result(self.sid, g.sql, r["columns"], rows, r["truncated"])
-        self.store.audit(self.sid, g.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
+        intent = check_intent(self.question, protected.sql, self.answers)
+        metadata = {"intent_check": intent, "privacy_cached": bool(lease and lease["cached"]),
+                    "privacy_cached_at": lease.get("created_at") if lease and lease["cached"] else None}
+        rid = self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
+        self.store.audit(self.sid, protected.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
         self.last_result_id = rid
         self.results.append(rid)
         out = preview(rid, {**r, "rows": rows}, self.config["result_preview_rows"])
+        out["intent_check"] = intent
+        if intent["status"] == "review":
+            out["note"] += " 질문의 기간·점포·채널 조건이 적용됐는지 확인하지 못했다. 이 결과를 질문의 최종 답으로 단정하지 않는다."
+        if protected.applied:
+            out["privacy_filtered"] = True
+            out["note"] += (" 고객 5명 미만인 그룹은 제외되었다. 결과가 없더라도 원본 데이터가 없다는 뜻은 아니다.")
+        if metadata["privacy_cached"]:
+            out["privacy_cached"] = True
+            out["note"] += " 반복 조회 보호를 위해 이전 결과를 재사용했다."
         if masked:
             out["masked_groups"] = masked
             out["note"] += f" 고객 수 5 미만 그룹 {masked}개는 값을 가렸다(<5)."
