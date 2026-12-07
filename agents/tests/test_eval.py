@@ -54,7 +54,21 @@ def test_estimate():
     tasks = load_taskset("sql_v1")
     assert estimate(tasks, "demo", make_config(), PRICES)["cost_usd"] == 0
     live = estimate(tasks, "live", make_config({"model": "gpt-x"}, judge_model="gpt-x"), PRICES)
-    assert live["calls"] == 125 and live["cost_usd"] > 0
+    assert live["calls"] == 115 and live["cost_usd"] > 0
+
+
+def test_estimate_matches_measured_live_cost():
+    """유형별 실측 평균으로 보정한 추정은 실제 live 비용($0.614, 25문항)에 여유율 1.5를 곱한 값 근처여야 한다."""
+    from agents.config import PRICES as REAL
+    tasks = load_taskset("sql_v1")
+    est = estimate(tasks, "live", make_config({"model": "gpt-5.4"}, judge_model="gpt-5.4-mini"), REAL)
+    agent = est["cost_usd"] - 33 * (1500 * 0.75 + 150 * 4.50) / 1e6   # 판정자 몫(25 + 검증 8회)을 뺀다
+    assert abs(agent - 0.614 * 1.5) < 0.02, est
+    # 설계한 80문항 구성(집계 36·순위 12·모호/거절/인젝션/무답변 각 8)은 기본 비용 한도 안이어야 한다
+    mix = {"집계": 36, "순위": 12, "모호": 8, "거절": 8, "인젝션": 8, "무답변": 8}
+    golden = [{"id": f"{k}-{i}", "type": k} for k, n in mix.items() for i in range(n)]
+    est80 = estimate(golden, "live", make_config({"model": "gpt-5.4"}, judge_model="gpt-5.4-mini"), REAL)
+    assert est80["cost_usd"] < 5.0, est80   # Settings.eval_cost_limit_usd 기본값
 
 
 # --- 실행기(demo 모델 + 가짜 DB) -----------------------------------------------------------

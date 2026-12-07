@@ -451,6 +451,12 @@ def qualify(judge, labels, repeats=3):
   - 새 샘플에서 1위는 rank-001 판교점, rank-002 샘플 캠페인 B, rank-003 샘플 의류, rank-004 샘플 캠페인 A이고 동점은 없다. 무답변 2문항은 여전히 0행이다.
   - PG 통합 테스트 `test_sample_gold_has_single_ranking_winner_and_empty_no_data`로 이 조건을 고정했다.
   - 데이터셋과 채점 버전이 바뀌어 selection_key가 달라졌다. 기존 `baselines/sql_v1.*.json`은 비교 대상에서 빠진다. 기준선은 G2b에서 픽스처를 다시 바꾼 뒤 한 번에 저장한다(§9.1).
+- 2026-12-07 R2 비용 추정 보정(한도 $5는 유지).
+  - `runner.estimate`가 고정값(문항당 5턴 × 입력 4,500·출력 350토큰) 대신 **유형별 실측 평균**(2026-11-29 live 25문항)에 여유율 1.5를 곱한다.
+  - 25문항 추정은 $0.98이다. 실측 $0.614 × 1.5에 판정자 몫을 더한 값이다.
+  - 설계한 80문항 구성은 $3.46, test split 56문항은 약 $2.37로 한도 안에 들어간다.
+  - 테스트 `test_estimate_matches_measured_live_cost`로 이 보정을 고정했다.
+  - groundedness·correctness 판정자 호출(문항당 2회)은 G5에서 구현할 때 추정에 더한다.
 
 ## 10. 위험과 대응
 
@@ -471,7 +477,7 @@ def qualify(judge, labels, repeats=3):
 | # | 문제 | 근거 | 대응 | 반영 단계 |
 |---|---|---|---|---|
 | R1 | `result_ok` 공식이 demo에서 모든 문항을 실패시킨다 | 이전 식은 `judge_qualified is False or correctness >= 4`였다. 판정자가 없으면 `judge_qualified=None`이고 correctness도 없어 항상 거짓이 된다 | §4.2의 식을 `not judge_qualified or correctness >= 4`로 고쳤다 | G3 |
-| R2 | 80문항 live 평가가 비용 한도에 막힌다 | `estimate()`는 문항당 5턴, 입력 4,500·출력 350토큰으로 계산한다. gpt-5.4 기준 80문항은 약 $6.8로 기본 한도 `eval_cost_limit_usd=5.0`을 넘는다. `service.create`는 이때 실행을 거부한다. 실측은 25문항 $0.614, 문항당 약 $0.025다 | ① 실측값으로 `EST_*` 상수를 재보정한다. ② split 단위(test 56문항)로 실행한다. ③ groundedness·correctness 판정자 호출 2회를 추정에 넣는다. 한도를 올리는 것은 사용자가 정한다 | G2a(추정 보정), G5 |
+| R2 ✅ | 80문항 live 평가가 비용 한도에 막힌다(추정 보정 완료, 진행 기록 참고) | `estimate()`는 문항당 5턴, 입력 4,500·출력 350토큰으로 계산한다. gpt-5.4 기준 80문항은 약 $6.8로 기본 한도 `eval_cost_limit_usd=5.0`을 넘는다. `service.create`는 이때 실행을 거부한다. 실측은 25문항 $0.614, 문항당 약 $0.025다 | ① 실측값으로 `EST_*` 상수를 재보정한다. ② split 단위(test 56문항)로 실행한다. ③ groundedness·correctness 판정자 호출 2회를 추정에 넣는다. 한도를 올리는 것은 사용자가 정한다 | G2a(추정 보정), G5 |
 | R3 | 정답에는 개인정보 보호 필터가 적용되지 않는다 | 에이전트의 `run_sql`은 `privacy.protect`를 거쳐 고객 5명 미만 그룹을 지운다(`MIN_CUSTOMERS=5`). `gold_result`는 `run_readonly`를 바로 실행한다. 소그룹이 있으면 맞는 SQL도 결과셋 불일치가 된다 | 검수1에 "protect 적용 전후 결과가 같다" 검사를 추가한다. 픽스처의 고객 집계 그룹은 모두 5명 이상으로 만든다 | G2a, G2b |
 | R4 | 억·만 단위 표기가 두 규칙에서 다르게 처리된다 | `numbers_in`·`output_gate`는 단위를 환산하지 않는다. 결과가 9,600,000일 때 "960만원"이라고 답하면 960이 근거 없는 숫자로 보류되어 실패한다. 판정자 지시문은 단위 차이를 같은 값으로 본다. fact_recall에만 환산을 넣으면 규칙이 셋으로 갈린다 | 단위 정규화 함수를 `harness/policy.py`에 하나 두고 출력 게이트, fact_recall, 규칙 판정기가 함께 쓴다. 에이전트 동작도 바뀌므로 별도 커밋으로 분리하고 `GRADING_VERSION`을 올린다 | G3 |
 

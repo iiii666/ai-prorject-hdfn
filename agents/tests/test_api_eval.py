@@ -40,7 +40,7 @@ def test_create_without_confirm_only_estimates():
     r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo"})
     assert r.status_code == 200
     body = r.json()
-    assert body["confirm_required"] is True and body["estimate"]["calls"] == 125
+    assert body["confirm_required"] is True and body["estimate"]["calls"] == 115
     assert body["estimate"]["cost_usd"] == 0 and store.runs == {}
 
 
