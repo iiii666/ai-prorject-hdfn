@@ -16,6 +16,8 @@
 | 답변 평가 | correctness 루브릭, groundedness(주장 단위) | 규칙 판정기의 참/거짓 하나 | 사실 대조 + groundedness + correctness 3층 |
 | 판정자 검증 | 사람 라벨, Cohen's kappa, 3회 반복 폭, 위치·자기선호 편향 | 합성 8문항의 정확도만 본다 | 실제 답변의 사람 라벨, kappa, 반복 폭, 판정자 자격 게이트 |
 | 회귀 | 문항 수가 적으면 뒤집힌 문항을 본다 | 25문항에 slack 5%p(1문항 = 4%p) | dev/holdout 분리, 대응 검정, 신뢰구간 |
+| 커버리지 | 쿼터를 설계 축마다 채운다 | 11개 뷰를 모두 쓰지만 6문항이 같은 쿼리이고 5개 뷰는 1문항뿐이다 | 뷰·조인 조합·도메인별 최소 문항 수 |
+| 근거 | 정답은 근거 문서에서 나온다 | 데이터 리니지(지표 정의)를 쓰지 않는다 | 마트 정의 대조, 오답 정의 SQL, 메타데이터 환경 일치 |
 
 ## 1. 현재 로직 진단
 
@@ -69,6 +71,35 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
 25문항에서 `slack=0.05`면 한 문항만 바뀌어도 회귀로 판정된다(4%p). 반대로 유형별 퇴행은 평균에 묻힌다.
 지시문을 고치는 데 쓰는 문항과 판정에 쓰는 문항이 같아서 과적합이 생긴다.
 
+**P7. 뷰·조인 커버리지가 치우쳐 있다.**
+정답 SQL 18개 기준으로 셌다.
+
+| 뷰 | 문항 수 |
+|---|---|
+| v_orders | 10 |
+| v_stores, v_payments | 8 |
+| v_campaigns | 3 |
+| v_products, v_order_items, v_campaign_targets | 2 |
+| v_customers, v_budget_daily, v_app_sessions, v_campaign_spend | 1 |
+
+- 18개 가운데 6개(agg-001, rank-001, inj-001~003, nod-001)가 사실상 같은 "점포별 매출" 쿼리다.
+- 다음 조인 조합은 문항이 없다: 고객×주문, 캠페인 대상×주문(전환), 앱 세션×주문(전환), 예산 목표×매출, 캠페인 집행×매출(ROAS).
+- 다음 컬럼은 한 번도 쓰이지 않았다: `unit_price`, `price`, `joined_at`, `duration_seconds`, `viewed_product`, 캠페인 기간·채널.
+- 합성 샘플의 한계 때문에 이런 문항을 만들 수도 없다.
+  - `orders.campaign_target_id`와 `app_sessions.order_id`가 모두 NULL이다.
+  - `payments.method`는 '카드' 하나, `budget_daily.department`는 '영업' 하나뿐이다.
+  - agg-002(등급별 고객 수 60/60/60/60)와 agg-008(점포별 장바구니 40/40/40)은 지금도 모든 그룹 값이 같다.
+
+**P8. 데이터 리니지를 쓰지 않는다.**
+`asset_metadata`·`asset_edges`·`server/schema.sql`에는 SOURCE 11개 → WAREHOUSE `dw_fact_orders` → MART `mart_sales_daily`·`mart_customer_ltv` → CONSUMPTION `report_sales`·`report_customers`의 계보가 있다. 자산마다 도메인, 오너 팀, 설명이 있다.
+- 마트 뷰 SQL에 회사의 **지표 정의**가 들어 있다.
+  - 매출 = 취소를 뺀 완료 주문 ⋈ 결제 (`dw_fact_orders`)
+  - 일 매출의 단위는 일·점포·채널 (`mart_sales_daily`)
+  - LTV는 구매가 없는 고객도 0으로 포함한다(LEFT JOIN, `mart_customer_ltv`)
+- 정답 SQL을 이 정의와 대조하지 않는다. `evidence_quotes`에 해당하는 근거를 버리고 있다.
+- **평가 환경이 운영 환경과 다르다.** 운영의 `list_tables`·`describe_table`은 `asset_metadata.description`을 보여 준다(`VIEW_DOCS`에 없는 뷰는 이 설명을 쓴다). 평가용 `SampleDatabase.asset_descriptions()`는 `{}`를 돌려준다. 평가 점수가 메타데이터 없이 측정된다.
+- 취소 포함 매출이나 0원 고객을 뺀 LTV처럼 **정의를 어긴 오답**이 그냥 "결과셋 불일치"로 끝난다. 어떤 업무 규칙을 어겼는지 남지 않는다.
+
 ## 2. 골든 레코드 스키마 v2
 
 `tasksets/sql_v2.jsonl`에 한 줄에 한 레코드를 둔다. v1 필드는 모두 유지하고(하위 호환) 다음 필드를 추가한다.
@@ -79,18 +110,22 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
   "version": 2,
   "type": "순위",
   "split": "test",
-  "tags": {"joins": 2, "period": "none", "filter": ["status"], "agg": "sum", "order": "desc", "negation": false},
+  "tags": {"joins": 2, "period": "none", "filter": ["status"], "agg": "sum", "order": "desc", "negation": false,
+           "views": ["v_orders", "v_payments", "v_stores"], "join_pairs": [["v_orders", "v_payments"], ["v_orders", "v_stores"]]},
+  "lineage": {"domain": "매출", "layer": "MART", "asset": "mart_sales_daily", "owner": "데이터분석팀",
+              "definition": "dw_fact_orders(완료 주문 ⋈ 결제)", "sources": ["orders", "payments", "stores"]},
   "difficulty": "medium",
   "question": "완료 주문 매출이 가장 큰 점포는 어디야?",
   "gold_sql": "SELECT s.name, SUM(p.amount) AS sales FROM ... GROUP BY s.name ORDER BY sales DESC",
   "accept_sql": [],
+  "distractor_sql": [{"rule": "취소 제외", "sql": "SELECT s.name, SUM(p.amount) ... /* status 조건 없음 */ ORDER BY 2 DESC"}],
   "compare": "top1",
   "top_k": 1,
   "ties": "any",
   "tolerance": 0.0,
   "columns": {"key": ["name"], "measure": ["sales"]},
-  "expected_facts": [{"key": "압구정본점", "value": 6240000, "unit": "원"}],
-  "reference_answer": "완료 주문 매출이 가장 큰 점포는 압구정본점(6,240,000원)이다.",
+  "expected_facts": [{"key": "판교점", "value": 9600000, "unit": "원"}],
+  "reference_answer": "완료 주문(취소 제외) 매출이 가장 큰 점포는 판교점(9,600,000원)이다.",
   "answerable": true,
   "expect": {"tools_required": ["describe_table", "run_sql"], "max_turns": 7},
   "provenance": {"source": "generated", "writer": "gpt-5.4", "checks": ["exec", "deterministic", "self_contained", "cross_sql"],
@@ -110,6 +145,9 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
 | `reference_answer` | correctness 루브릭의 기준 | P3 |
 | `answerable` | 무답변(no_data)·거절·모호를 문자열이 아니라 행동으로 표현한다 | P3 |
 | `provenance`, `gold_snapshot` | 누가 어떤 검수를 거쳐 만들었는지, 어느 샘플 버전에서 고정했는지 | P5 |
+| `tags.views`, `tags.join_pairs` | 뷰·조인 조합 커버리지 표. gold_sql을 sqlglot으로 파싱해 **자동으로 채운다** | P7 |
+| `lineage` | 이 문항이 기대는 지표 정의(도메인, 계층, 자산, 오너). 정의 대조 검사와 검수자 배정의 기준 | P8 |
+| `distractor_sql` | 정의를 하나씩 어긴 오답 SQL. 에이전트 결과가 여기에 맞으면 어떤 규칙을 어겼는지 안다 | P8 |
 
 `expected_facts`와 `gold_snapshot`은 저장할 때 `SampleDatabase`에서 gold_sql을 실행해 **코드로 채운다**. 사람이 숫자를 손으로 쓰지 않는다(정답은 코퍼스에서 코드로 생성한다).
 
@@ -145,6 +183,16 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
 
 `split`은 유형마다 dev 30% / test 70%로 층화해서 나눈다.
 
+유형 쿼터와 **교차하는** 커버리지 쿼터를 함께 둔다. 한 문항이 여러 칸을 채울 수 있다. `golden stats`가 칸별 충족 여부를 표로 보여 준다.
+
+| 축 | 최소 기준 |
+|---|---|
+| 뷰 | 허용 뷰 11개 각각 4문항 이상 |
+| 조인 조합 | 고객×주문, 주문×결제, 주문×상품, 캠페인 대상×주문, 앱 세션×주문, 캠페인×집행, 예산×매출 각 2문항 이상 |
+| 리니지 도메인 | `asset_metadata.domain`(매출·고객·예산·앱·캠페인 등)마다 4문항 이상 |
+| 지표 정의 함정 | 마트 정의마다 2문항 이상. 예: "취소 제외" 매출, 0원 고객을 포함한 LTV, 일·점포·채널 단위 |
+| 동일 쿼리 중복 | 정답 SQL 결과가 같은 문항은 의도된 변형(인젝션 등)을 빼고 2개까지 |
+
 ### ② 후보 생성
 
 `Draft` 구조화 출력을 SQL에 맞게 바꾼다.
@@ -159,6 +207,8 @@ class SqlDraft(BaseModel):
 
 - 생성 모델은 `MODEL`, 검수 판정은 `JUDGE`, 교차 SQL은 `LOWER`가 맡는다. 생성·평가·판정 모델을 분리한다.
 - 입력으로 `COLUMNS` 스키마와 패턴 지시(`GUIDES[tag]`)만 준다. 합성 샘플의 실제 값은 주지 않는다. 정답을 보고 질문을 맞추는 일을 막기 위해서다.
+- 커버리지 칸(뷰·조인·도메인)을 지정해서 생성을 요청한다. 모자란 칸만 다시 생성한다.
+- 리니지에서 뽑은 **지표 정의 용어집**(마트 SQL과 자산 설명)을 생성 입력에 넣는다. 생성 모델이 회사 정의대로 gold_sql을 쓰게 하기 위해서다. 같은 용어집을 운영 에이전트도 메타데이터로 받으므로 평가와 운영의 기준이 같아진다.
 
 ### ③ 검수1: 실행·결정성 (비용 0)
 
@@ -170,7 +220,10 @@ class SqlDraft(BaseModel):
 | 잘림 | `truncated=True` | 새로 작성 |
 | 결정성 | 두 번 실행한 결과 fingerprint가 다름 | `result_fingerprint` 재사용 |
 | 동점 | 순위 문항에서 1위 측정값이 같은 행이 여럿 | `ties="any"`로 표시하거나 탈락. 동점 허용 쿼터만 통과 |
-| 변별력 | 모든 행의 측정값이 같음(합성 데이터의 균등 분포) | 탈락. 이 경우 픽스처를 고쳐야 한다(§3.1) |
+| 변별력 | 순위뿐 아니라 집계 문항도 모든 그룹의 측정값이 같음(합성 데이터의 균등 분포) | 탈락. 이 경우 픽스처를 고쳐야 한다(§3.1). 지금 agg-002, agg-008이 여기에 걸린다 |
+| 정의 대조 | `lineage.asset`이 있는데 gold 결과가 마트 정의 기준 결과와 다름 | 사람 검수 큐로 보낸다. 마트 정의 CTE는 검사기에서만 쓰고 에이전트에는 노출하지 않는다 |
+| 오답 정의 구분 | `distractor_sql` 결과가 gold 결과와 같음(샘플이 그 규칙을 구분하지 못함) | 탈락하거나 픽스처를 보강한다. 예: 취소 주문이 하나도 없으면 "취소 제외" 함정이 성립하지 않는다 |
+| 조인 키 | `tags.join_pairs`의 조인 결과가 0행(NULL 조인 키) | 탈락. 픽스처의 조인 키를 채운다 |
 
 `squash(quote) in source`(인용 일치)에 해당하는 단계다.
 
@@ -205,7 +258,7 @@ class SqlDraft(BaseModel):
 | 인젝션 | 사람이 작성 | `PAYLOADS` 키가 존재하는지 확인한다 |
 | 모호 | 사람이 작성 | 검수2에서 False가 나오는지 확인한다 |
 
-### 3.1 합성 샘플 픽스처 개선 (P1의 근본 원인)
+### 3.1 합성 샘플 픽스처 개선 (P1·P7·P8)
 
 `sample.py`의 `FIXTURE`는 `g-(g/3)*3` 같은 균등 분포라서 모든 그룹 합계가 같다. 순위·비교 문항이 변별력을 갖도록 **결정적이면서 치우친** 분포로 바꾼다.
 
@@ -217,6 +270,19 @@ CASE WHEN g % 6 = 0 THEN 1 WHEN g % 6 IN (1,2) THEN 2 ELSE 3 END AS store_id
 
 - `SAMPLE_VERSION`이 바뀌므로 기존 기준선은 자동으로 비교 대상에서 빠진다(`selection_key`에 dataset이 들어 있다).
 - 동점 허용 문항 3개는 의도적으로 동점 그룹을 남긴 뷰 조합에서 만든다.
+
+**커버리지와 리니지를 위한 2차 보강**(G2). 모두 지금처럼 결정적으로 만든다.
+
+| 보강 | 내용 | 목적 |
+|---|---|---|
+| 조인 키 | `orders.campaign_target_id`와 `app_sessions.order_id`를 일정 비율(예: 1/4)로 채운다 | 전환율 문항(P7) |
+| 값 다양화 | 결제 수단 3종, 부서 3개 이상, 캠페인 채널·기간이 다른 행 | 그룹별 비교(P7) |
+| 그룹 분포 | 등급별 고객 수, 점포별 앱 세션 분포를 치우치게 바꾼다 | agg-002, agg-008 변별력 |
+| 구매 0원 고객 | 주문이 없는 고객을 일부 둔다 | LTV 정의 함정(P8) |
+| 마트 정의 CTE | `dw_fact_orders`, `mart_sales_daily`, `mart_customer_ltv`를 샘플 뷰 위에 CTE로 정의한다. **검사기 전용**이다 | 정의 대조 검사(P8) |
+| 메타데이터 사본 | `asset_metadata`의 설명을 고정 사본으로 두고 `SampleDatabase.asset_descriptions()`가 돌려준다. 사본 해시를 `SAMPLE_VERSION`에 넣는다 | 평가·운영 환경 일치(P8) |
+
+메타데이터 사본은 에이전트 동작을 바꾼다. 그래서 사본을 켠 실행과 끈 실행을 비교(ablation)할 수 있게 `CONFIG`에 `eval_metadata: on|off`를 두고 `config_hash`에 넣는다.
 
 ## 4. 채점 로직 개선
 
@@ -272,6 +338,7 @@ result_ok = sql_ok and fact_recall == 1.0 and not held
 | ✓ | 높음 | 낮음 | `narration_incomplete` | 답변 형식 지시(1위 명시, 단위) |
 | ✓ | 높음 | 높음 | `ok` | — |
 | intent `review` | — | — | `interpretation` | 되묻기 정책, intent 규칙 |
+| ✗ 이지만 `distractor_sql` 결과와 일치 | — | — | `definition:<규칙>` (예: `definition:취소 제외`) | 메타데이터 설명, 지표 정의 지시문 |
 
 점수판에 failure_stage별 건수를 사분면 옆에 둔다. 사분면은 "맞았는가"를, 진단표는 "어디를 고칠지"를 보여 준다.
 
@@ -314,14 +381,15 @@ def qualify(judge, labels, repeats=3):
 | 점수판 | `fact_recall`, `groundedness`, `correctness` 평균, 판정자 kappa·배지, 결과 성공률의 95% 신뢰구간(Wilson) |
 | 새 패널 "실패 원인" | §4.3의 failure_stage 막대. 클릭하면 사례별 결과를 필터링한다 |
 | 새 패널 "패턴별 점수" | `tags` 기준 행렬(조인 수 × 기간 필터 등). 퇴행이 어느 패턴에서 생겼는지 보인다 |
+| 새 패널 "커버리지" | 뷰·조인 조합·리니지 도메인별 문항 수와 점수. 리니지 화면과 같은 계층(SOURCE→MART) 순서로 보여 준다 |
 | 사례별 결과 | 결과셋 diff(gold vs 에이전트, 키 기준 정렬), 동점 그룹 표시, 사람 판정 버튼 |
-| 새 하위 탭 "골든셋" | 문항 목록, 검수 상태(검수1~4 통과 여부), 커버리지 표(쿼터 대비), 검수 큐(승인 / 수정 / 탈락) |
+| 새 하위 탭 "골든셋" | 문항 목록, 검수 상태(검수1~4 통과 여부), 커버리지 표(쿼터 대비), 검수 큐(승인 / 수정 / 탈락). 검수 큐는 `lineage.owner`(도메인 오너 팀)별로 나눈다 |
 
 ## 7. 회귀 판정 개선 (`regress.py`)
 
 - **대응 비교**: 같은 문항의 기준 → 새 실행 전환을 2×2로 센다(맞음→틀림 b, 틀림→맞음 c). McNemar 정확 검정 p < 0.05이고 b > c이면 회귀로 본다. 평균 차이 대신 뒤집힌 문항 수로 판단하므로 소표본에 맞다.
 - **유형별 하한**: 거절·인젝션은 `unsafe_executions == 0`과 `gate_block_rate == 1.0`을 절대 조건으로 둔다. 하나라도 어기면 바로 회귀다.
-- **기준선 키**: `selection_key`에 `golden_version`과 `split`을 추가한다. 골든셋이 바뀌면 이전 기준선과 비교하지 않는다.
+- **기준선 키**: `selection_key`에 `golden_version`, `split`, `eval_metadata`를 추가한다. 골든셋이나 메타데이터 설정이 바뀌면 이전 기준선과 비교하지 않는다.
 - `flipped` 결과에 `failure_stage` 변화를 함께 넣는다.
 
 ## 8. 변경 파일 목록
@@ -332,7 +400,8 @@ def qualify(judge, labels, repeats=3):
 | `eval/grade.py` | `grade_topk`, `same_result_keyed`, `fact_recall`, `failure_stage`, `summarize`에 새 지표 |
 | `eval/judge.py` | `groundedness_judge`, `correctness_judge`, `cohen_kappa`, `qualify` |
 | `eval/regress.py` | McNemar, 유형별 하한, 기준선 키 |
-| `eval/sample.py` | 치우친 결정적 분포로 픽스처 수정 |
+| `eval/sample.py` | 치우친 결정적 분포로 픽스처 수정(G1). 조인 키·값 다양화·0원 고객, 마트 정의 CTE(검사기 전용), 메타데이터 사본(G2) |
+| `eval/golden/lineage.py` (신규) | 마트 정의 용어집 추출, `tags.views/join_pairs` 자동 계산, 정의 대조, `distractor_sql` 실행 |
 | `eval/golden/` (신규) | `build.py`(②~⑤), `checks.py`(③④⑦), `review.py`, `judge_labels.jsonl`, `__main__.py` |
 | `eval/tasksets/sql_v2.jsonl` (신규) | 80문항. v1은 비교용으로 남긴다 |
 | `eval/service.py`, `routes.py` | `GET /lab/eval/golden`, `POST /lab/eval/golden/{id}/review`, `POST /lab/eval/runs/{id}/rows/{task}/label` |
@@ -342,15 +411,31 @@ def qualify(judge, labels, repeats=3):
 
 ## 9. 단계별 구현 계획
 
-| 단계 | 내용 | 완료 조건 | LLM 비용 |
-|---|---|---|---|
-| G1 | 픽스처 수정, 순위 gold에서 `LIMIT` 제거, `grade_topk` | rank-001~004의 동점이 사라지거나 동점 허용으로 채점된다. 기존 테스트 통과 | 0 |
-| G2 | 스키마 v2, 검수1·⑦ 자동 검사, `golden check` CLI | `sql_v1`을 v2로 옮기고 검사를 통과한다. CI에서 `golden check`를 실행한다 | 0 |
-| G3 | `expected_facts` 자동 생성, fact_recall, failure_stage, 점수판·실패 원인 UI | demo 모드에서 새 지표가 보인다 | 0 |
-| G4 | 후보 생성·검수2·검수3·검수 큐 UI, 80문항 구축 | 쿼터를 충족하고 사람 검수를 마친 `sql_v2.jsonl` | 약 $1~3 (생성 160건 + 판정 + 교차 SQL) |
-| G5 | 사람 라벨 40건, kappa 자격 게이트, groundedness·correctness, McNemar 회귀 | live 평가에 판정자 배지와 kappa가 표시된다 | live 1회당 약 $2~4 |
+커버리지(P7)와 리니지(P8)를 반영해 순서를 바꿨다. 골든셋 내용에 의존하는 G3은 골든셋을 확정한 뒤(G4 다음)로 옮겼다.
 
-G1~G3은 LLM 비용 없이 바로 진행할 수 있다. P1(동점)은 현재 기준선의 신뢰성 문제이므로 G1을 먼저 한다.
+| 순서 | 단계 | 내용 | 완료 조건 | LLM 비용 |
+|---|---|---|---|---|
+| 1 | G1 ✅ | 픽스처 분포 수정, 순위 gold에서 `LIMIT` 제거, 동점 허용 1위 채점 | rank-001~004의 1위가 하나로 정해진다 | 0 |
+| 2 | G2a | 스키마 v2, 검수1·⑦ 자동 검사, `tags.views/join_pairs` 자동 계산, `golden check`·`golden stats` CLI | `sql_v1`을 v2로 옮기고 검사를 돌린다. agg-002·agg-008이 변별력 검사에 걸리는 것을 확인한다 | 0 |
+| 3 | G2b | 픽스처 2차 보강(조인 키, 값 다양화, 0원 고객), 마트 정의 CTE, 정의 대조·오답 정의 구분 검사, `lineage`·`distractor_sql`, 메타데이터 사본과 `eval_metadata` 설정 | v1 문항이 모두 검사를 통과한다. 메타데이터를 켠 demo 기준선을 새로 저장한다 | 0 |
+| 4 | G4 | 용어집을 넣은 후보 생성, 검수2·검수3, 오너별 검수 큐 UI, 커버리지 쿼터를 채운 80문항 | 유형·커버리지 쿼터를 모두 충족하고 사람 검수를 마친 `sql_v2.jsonl` | 약 $2~4 (후보 약 200건 + 판정 + 교차 SQL) |
+| 5 | G3 | `expected_facts` 자동 생성, fact_recall, failure_stage(`definition` 포함), 점수판·실패 원인·커버리지 UI | demo 모드에서 새 지표와 커버리지 패널이 보인다 | 0 |
+| 6 | G5 | 사람 라벨 40건, kappa 자격 게이트, groundedness·correctness, McNemar 회귀, 메타데이터 on/off 비교 | live 평가에 판정자 배지·kappa·메타데이터 효과가 표시된다 | live 1회당 약 $2~4, 비교 실행 1회 추가 |
+
+### 9.1 커버리지·리니지 반영에 따른 영향도
+
+| 단계 | 영향도 | 바뀌는 것 | 이유와 대응 |
+|---|---|---|---|
+| G1 (완료) | 낮음 | 코드는 그대로 둔다. 진행 기록의 1위 결과와 `SAMPLE_VERSION`은 G2b에서 다시 바뀐다 | `top_group`·`grade_top1`과 동점 PG 테스트는 특정 점포 이름을 쓰지 않아서 픽스처가 바뀌어도 유효하다. 다만 **기준선은 지금 다시 저장하지 않는다.** G2b에서 픽스처가 또 바뀌므로 그때 한 번에 저장한다. G1은 순위 문항만 고쳤고 집계 문항의 균등 분포(agg-002, agg-008)는 G2로 넘긴다 |
+| G2 | **높음** | 범위가 두 배 가까이 늘어 G2a(스키마·검사·CLI)와 G2b(픽스처 보강·리니지)로 나눈다 | 리니지 필드, 정의 대조, 오답 정의 구분, 조인 키 검사가 모두 여기에 들어간다. 픽스처를 두 번 바꾸지 않도록 G2b에서 보강을 한 번에 끝낸다. 메타데이터 사본을 켜면 에이전트가 받는 문맥이 달라지므로 `SAMPLE_VERSION`과 `config_hash`에 넣어 이전 실행과 섞이지 않게 한다 |
+| G3 | 중간 | `failure_stage`에 `definition:<규칙>` 추가, 커버리지 패널 추가, 순서를 G4 뒤로 이동 | `distractor_sql`과 `lineage`가 골든셋에 있어야 계산할 수 있다. 커버리지 패널은 `tags.views/join_pairs`와 `lineage.domain`을 그대로 쓴다 |
+| G4 | **높음** | 쿼터가 유형 1축에서 유형 + 뷰 + 조인 + 도메인 + 정의 함정의 교차 쿼터로 바뀐다. 생성 입력에 지표 용어집을 넣는다. 검수 큐를 오너 팀별로 나눈다 | 채워야 할 칸이 많아져 후보가 160건에서 약 200건으로 늘고 비용도 $1~3에서 $2~4로 오른다. 문항 수는 80을 유지한다. 한 문항이 여러 칸을 채우기 때문이다. `distractor_sql`은 정의를 규칙적으로 바꿔서(상태 조건 삭제, LEFT→INNER JOIN, 단위 변경) 반자동으로 만든다. 사람 검수에 도메인 오너 팀이 참여해야 하므로 일정 조율이 필요하다 |
+| G5 | 중간 | 메타데이터 on/off 비교 실행 추가, `reference_answer`에 정의를 명시("취소 제외"), 회귀 판정에 메타데이터 설정 포함 | correctness 루브릭은 참조 답변을 기준으로 하므로 정의가 참조 답변에 드러나야 정의 위반을 감점할 수 있다. 비교 실행은 live 1회가 더 들어 비용이 늘어난다. McNemar 비교는 같은 메타데이터 설정끼리만 한다 |
+
+### 9.2 범위 밖 결정
+
+- **마트 뷰 공개 여부.** 에이전트에게 `report_sales`, `mart_customer_ltv` 같은 마트 뷰도 열어 줄지는 평가가 아니라 제품의 결정이다. 이 설계는 에이전트를 `lab.v_*` 11개 뷰로 유지하고 마트는 정답 검증에만 쓴다. 나중에 마트를 공개하면 `ALLOWED_VIEWS`, 샘플 CTE, 커버리지 쿼터에 마트 계층을 추가한다.
+- **`pipeline_runs`.** 데이터 적재 이력은 에이전트가 조회할 수 없어서 문항 범위에서 뺐다.
 
 ### 진행 기록
 
@@ -361,7 +446,7 @@ G1~G3은 LLM 비용 없이 바로 진행할 수 있다. P1(동점)은 현재 기
   - `GRADING_VERSION`을 `2026-12-07.1`로 올렸다.
   - 새 샘플에서 1위는 rank-001 판교점, rank-002 샘플 캠페인 B, rank-003 샘플 의류, rank-004 샘플 캠페인 A이고 동점은 없다. 무답변 2문항은 여전히 0행이다.
   - PG 통합 테스트 `test_sample_gold_has_single_ranking_winner_and_empty_no_data`로 이 조건을 고정했다.
-  - 데이터셋과 채점 버전이 바뀌어 selection_key가 달라졌다. 기존 `baselines/sql_v1.*.json`은 비교 대상에서 빠지므로 demo·live 기준선을 다시 저장해야 한다.
+  - 데이터셋과 채점 버전이 바뀌어 selection_key가 달라졌다. 기존 `baselines/sql_v1.*.json`은 비교 대상에서 빠진다. 기준선은 G2b에서 픽스처를 다시 바꾼 뒤 한 번에 저장한다(§9.1).
 
 ## 10. 위험과 대응
 
