@@ -56,6 +56,7 @@ type Proposal = {
   options: Option[];
   extra: { title: string; detail: string }[];
   notes: string[];
+  checked?: { asset: string; uses: boolean }[];
   warnings?: string[];
   aiError?: string;
   impact: {
@@ -104,7 +105,7 @@ const KIND: Record<ChangeKind, string> = {
 };
 const ACTION: Record<string, string> = {
   adapt: "맞춰 변경",
-  propagate: "하류 반영",
+  propagate: "뒤 테이블 반영",
   drop_together: "함께 삭제",
   keep: "유지",
   revert: "되돌림",
@@ -273,7 +274,7 @@ export default function SchemaChanges({
               {data.baselineCreated && " · 처음 열어서 지금 구조를 기준으로 저장했습니다."}
               <br />
               원천 테이블의 컬럼 추가·삭제·이름 변경·타입 변경과 삭제된 뷰를 기준과 비교해 찾습니다. 변경이
-              감지되면 에이전트가 바로 하류 영향을 분석하고, 어떻게 할지 묻습니다. 고르기 전에는 아무것도
+              감지되면 에이전트가 바로 뒤에 이어지는 테이블 영향을 분석하고, 어떻게 할지 묻습니다. 고르기 전에는 아무것도
               실행하지 않습니다.
             </p>
             {data.changes.length > 0 && (
@@ -357,8 +358,8 @@ export default function SchemaChanges({
             <Bot size={22} />
             <p>
               {data.ai.configured
-                ? "AI 에이전트가 하류 영향을 검토하고 대응안을 작성하고 있습니다…"
-                : "리니지로 하류 영향을 계산하고 대응안을 만들고 있습니다…"}
+                ? "AI 에이전트가 뒤에 이어지는 테이블 영향을 검토하고 대응안을 작성하고 있습니다…"
+                : "리니지로 뒤에 이어지는 테이블 영향을 계산하고 대응안을 만들고 있습니다…"}
             </p>
           </div>
         ) : active ? (
@@ -377,7 +378,7 @@ export default function SchemaChanges({
           <div className="panel sc-panel sc-placeholder">
             <Bot size={22} />
             <p>
-              원천 테이블 변경이 감지되면 에이전트가 자동으로 하류 영향을 분석해 여기서 어떻게 할지 묻습니다.
+              원천 테이블 변경이 감지되면 에이전트가 자동으로 뒤에 이어지는 테이블 영향을 분석해 여기서 어떻게 할지 묻습니다.
               <br />
               바꾸기 전에 미리 보려면 왼쪽 <strong>변경 예정 검토</strong>를 쓰세요.
             </p>
@@ -431,7 +432,7 @@ function PlannedForm({
           onSubmit({ asset, column, kind, to });
         }}
       >
-        <p className="sc-meta">바꾸기 전에 하류 영향과 대응안을 먼저 받아 봅니다. DB는 바뀌지 않습니다.</p>
+        <p className="sc-meta">바꾸기 전에 뒤에 이어지는 테이블 영향과 대응안을 먼저 받아 봅니다. DB는 바뀌지 않습니다.</p>
         <label>
           원천 테이블
           <select value={asset} onChange={(e) => setAsset(e.target.value)}>
@@ -574,11 +575,11 @@ function ReviewPanel({
 
       {impact && (
         <div className="sc-impact">
-          <h3>다음 단계 영향</h3>
+          <h3>뒤에 이어지는 테이블 영향</h3>
           <div className="sc-impact-grid">
             <div>
               <strong>{impact.lineage.length}</strong>
-              <span>이어받는 하류 컬럼</span>
+              <span>이어받는 뒤 테이블 컬럼</span>
             </div>
             <div>
               <strong>{impact.views.length}</strong>
@@ -700,7 +701,26 @@ function ReviewPanel({
                 )}
               </>
             ) : (
-              <p className="sc-nosql">실행할 SQL이 없는 대응안입니다.</p>
+              <div className="sc-nosql">
+                <strong>실행할 쿼리 없음</strong>
+                {o.action !== "revert" && (p.checked || []).length > 0 ? (
+                  <>
+                    <span>
+                      원천 테이블 바로 뒤에 이어지는 테이블을 확인한 결과, {change.column}을(를) 쓰는 곳이{" "}
+                      {p.checked!.some((c) => c.uses) ? "있지만 이 대응안은 바꾸지 않습니다." : "없어 바꿀 것이 없습니다."}
+                    </span>
+                    <ul>
+                      {p.checked!.map((c) => (
+                        <li key={c.asset}>
+                          {asset(c.asset)} — {c.uses ? `${change.column} 사용` : `${change.column} 안 씀`}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <span>이 대응안은 DB를 바꾸지 않고 결정만 기록합니다.</span>
+                )}
+              </div>
             )}
           </div>
         ))}

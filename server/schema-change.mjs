@@ -287,7 +287,7 @@ export function ruleProposal(change, snap) {
         option(
           "adapt",
           "adapt",
-          "하류까지 맞춰 변경",
+          "이어지는 테이블까지 맞춰 변경",
           impact.rebuild.length
             ? `참조하는 뷰 ${impact.rebuild.length}개를 지웠다가 같은 정의로 다시 만들고, 그 사이에 타입을 바꿉니다.${impact.fkIn.length ? ` 외래 키 컬럼 ${impact.fkIn.length}개도 같은 타입으로 바꿉니다.` : ""}`
             : `참조하는 뷰가 없어 타입만 바꾸면 됩니다.${impact.fkIn.length ? ` 외래 키 컬럼 ${impact.fkIn.length}개도 같은 타입으로 바꿉니다.` : ""}`,
@@ -297,12 +297,12 @@ export function ruleProposal(change, snap) {
           "staged",
           "propagate",
           "새 컬럼으로 단계 전환",
-          `${column}_new 컬럼을 새 타입으로 추가하고 값을 옮겨 둡니다. 하류를 새 컬럼으로 옮긴 뒤 기존 컬럼을 지우면 중단 없이 바꿀 수 있습니다.`,
+          `${column}_new 컬럼을 새 타입으로 추가하고 값을 옮겨 둡니다. 이어지는 테이블을 새 컬럼으로 옮긴 뒤 기존 컬럼을 지우면 중단 없이 바꿀 수 있습니다.`,
           [
             `ALTER TABLE ${T} ADD COLUMN ${quoteName(`${column}_new`)} ${to}`,
             `UPDATE ${T} SET ${quoteName(`${column}_new`)} = ${C}::${to}`,
           ],
-          ["하류 뷰를 새 컬럼 기준으로 다시 만들기", "적재 작업이 새 컬럼에도 값을 쓰도록 변경", "검증 후 기존 컬럼 삭제"],
+          ["이어지는 뷰를 새 컬럼 기준으로 다시 만들기", "적재 작업이 새 컬럼에도 값을 쓰도록 변경", "검증 후 기존 컬럼 삭제"],
         ),
         option("keep", "keep", "변경 보류", "지금은 바꾸지 않습니다."),
       );
@@ -312,12 +312,12 @@ export function ruleProposal(change, snap) {
         notes.push("뷰를 지웠다 다시 만드는 동안 해당 뷰 조회가 막힙니다. 사용량이 적은 시간에 한 트랜잭션으로 실행하세요.");
     } else {
       const downstream = impact.fkIn.length + impact.views.length;
-      const none = "하류에서 이 컬럼을 쓰는 뷰·외래 키가 없어 실행할 SQL은 없습니다.";
+      const none = "이어지는 테이블에서 이 컬럼을 쓰는 뷰·외래 키가 없어 실행할 SQL은 없습니다.";
       options.push(
         option(
           "adapt",
           "adapt",
-          `변경: 하류도 ${after.type}(으)로 맞춤`,
+          `변경: 이어지는 테이블도 ${after.type}(으)로 맞춤`,
           impact.fkIn.length
             ? `원천의 새 타입을 받아들이고, 이 컬럼을 가리키는 외래 키 ${impact.fkIn.length}개(${impact.fkIn.map((f) => `${f.asset}.${f.column}`).join(", ")})도 ${after.type}(으)로 바꿉니다.`
             : `원천의 새 타입(${after.type})을 받아들입니다. ${none}`,
@@ -326,10 +326,10 @@ export function ruleProposal(change, snap) {
         option(
           "keep",
           "keep",
-          `유지: 하류는 ${before.type} 그대로`,
+          `유지: 이어지는 테이블은 ${before.type} 그대로`,
           downstream
-            ? `하류(외래 키 ${impact.fkIn.length}개)는 ${before.type}로 둡니다. 원천에 더 긴 값이 들어오면 하류에 넣을 때 실패하거나 잘릴 수 있으니 적재 작업을 확인하세요.`
-            : `하류는 지금 그대로 둡니다. ${none} 원천만 ${after.type}인 상태로 기록합니다.`,
+            ? `이어지는 테이블(외래 키 ${impact.fkIn.length}개)은 ${before.type}로 둡니다. 원천에 더 긴 값이 들어오면 이어지는 테이블에 넣을 때 실패하거나 잘릴 수 있으니 적재 작업을 확인하세요.`
+            : `이어지는 테이블은 지금 그대로 둡니다. ${none} 원천만 ${after.type}인 상태로 기록합니다.`,
         ),
         option(
           "revert",
@@ -343,7 +343,7 @@ export function ruleProposal(change, snap) {
       risk = impact.fkIn.length ? "medium" : "low";
     }
     if (computed.length)
-      notes.push(`이 컬럼으로 계산하는 하류 컬럼 ${computed.length}개(${computed.map((l) => `${l.asset}.${l.column}`).join(", ")})의 결과 타입과 값이 달라질 수 있습니다.`);
+      notes.push(`이 컬럼으로 계산하는 이어지는 테이블 컬럼 ${computed.length}개(${computed.map((l) => `${l.asset}.${l.column}`).join(", ")})의 결과 타입과 값이 달라질 수 있습니다.`);
   }
 
   if (kind === "rename") {
@@ -356,17 +356,17 @@ export function ruleProposal(change, snap) {
       option(
         "propagate",
         "propagate",
-        planned ? "하류 컬럼명도 함께 변경" : `변경: 하류 컬럼명도 ${to}(으)로`,
+        planned ? "이어지는 테이블 컬럼명도 함께 변경" : `변경: 이어지는 테이블 컬럼명도 ${to}(으)로`,
         sameName.length
-          ? `같은 이름으로 이어받은 하류 컬럼 ${sameName.length}개(${sameName.map((l) => l.asset).join(", ")})의 이름도 ${to}로 바꿉니다. 하류를 조회하는 리포트·코드도 함께 고쳐야 합니다.`
-          : "같은 이름으로 이어받은 하류 컬럼이 없습니다.",
+          ? `같은 이름으로 이어받은 뒤 테이블 컬럼 ${sameName.length}개(${sameName.map((l) => l.asset).join(", ")})의 이름도 ${to}로 바꿉니다. 이어지는 테이블을 조회하는 리포트·코드도 함께 고쳐야 합니다.`
+          : "같은 이름으로 이어받은 뒤 테이블 컬럼이 없습니다.",
         planned ? [renameSource, ...renameViews] : renameViews,
       ),
       option(
         planned ? "source_only" : "keep",
         "keep",
-        planned ? "원천만 변경(하류 이름 유지)" : `유지: 하류는 ${from} 그대로`,
-        "PostgreSQL 뷰는 컬럼을 번호로 참조하므로 하류 뷰는 기존 이름 그대로 계속 동작합니다. 하류 사용자는 영향을 받지 않습니다.",
+        planned ? "원천만 변경(이어지는 테이블 이름 유지)" : `유지: 이어지는 테이블은 ${from} 그대로`,
+        "PostgreSQL 뷰는 컬럼을 번호로 참조하므로 이어지는 뷰는 기존 이름 그대로 계속 동작합니다. 이어지는 테이블 사용자는 영향을 받지 않습니다.",
         planned ? [renameSource] : [],
       ),
       planned
@@ -389,7 +389,7 @@ export function ruleProposal(change, snap) {
         option(
           "drop_together",
           "drop_together",
-          "하류에서도 함께 제거",
+          "이어지는 테이블에서도 함께 제거",
           deps
             ? `이 컬럼을 쓰는 뷰 ${impact.views.length}개에서 컬럼을 빼고 다시 만든 뒤 삭제해야 합니다.${impact.fkIn.length ? ` 외래 키 ${impact.fkIn.length}개도 정리해야 합니다.` : ""} 뷰 정의 수정이 필요해 규칙만으로는 SQL을 만들지 않습니다.`
             : "이 컬럼을 쓰는 뷰와 외래 키가 없어 바로 지울 수 있습니다.",
@@ -400,7 +400,7 @@ export function ruleProposal(change, snap) {
           "deprecate",
           "keep",
           "폐기 예정으로 표시하고 유지",
-          "구조는 그대로 두고 컬럼 설명에 폐기 예정을 남깁니다. 하류가 옮겨 간 뒤 삭제합니다.",
+          "구조는 그대로 두고 컬럼 설명에 폐기 예정을 남깁니다. 이어지는 테이블이 옮겨 간 뒤 삭제합니다.",
           [`COMMENT ON COLUMN ${T}.${C} IS '폐기 예정: 새 컬럼으로 옮긴 뒤 삭제'`],
         ),
         option("keep", "keep", "삭제 보류", "지금은 지우지 않습니다."),
@@ -414,8 +414,8 @@ export function ruleProposal(change, snap) {
           "keep",
           "변경: 삭제를 받아들임",
           deps || copies.length
-            ? "삭제를 그대로 받아들입니다. 아래 하류 영향을 정리해야 합니다."
-            : "이 컬럼을 쓰던 뷰와 외래 키가 없어 하류에 깨지는 곳이 없습니다.",
+            ? "삭제를 그대로 받아들입니다. 아래 이어지는 테이블 영향을 정리해야 합니다."
+            : "이 컬럼을 쓰던 뷰와 외래 키가 없어 이어지는 테이블에 깨지는 곳이 없습니다.",
         ),
         option(
           "revert",
@@ -450,7 +450,7 @@ export function ruleProposal(change, snap) {
       option(
         "propagate",
         "propagate",
-        planned ? "하류 뷰에도 추가" : "변경: 하류 뷰에도 추가",
+        planned ? "이어지는 뷰에도 추가" : "변경: 이어지는 뷰에도 추가",
         targets.length
           ? `이 테이블을 직접 읽는 뷰 ${targets.length - manual.length}개에 컬럼을 이어 붙입니다.${manual.length ? ` 뷰 ${manual.length}개(${manual.join(", ")})는 집계·DISTINCT·*를 써서 자동으로 붙이지 않았습니다.` : ""}`
           : "이 테이블을 직접 읽는 뷰가 없습니다.",
@@ -460,8 +460,8 @@ export function ruleProposal(change, snap) {
       option(
         "keep",
         "keep",
-        planned ? "원천에만 추가" : "유지: 하류는 그대로(원천에만 둠)",
-        "하류 뷰는 그대로 둡니다. 뷰는 만들 때의 컬럼 목록만 보여 주므로 새 컬럼은 하류에 나타나지 않습니다.",
+        planned ? "원천에만 추가" : "유지: 이어지는 테이블은 그대로(원천에만 둠)",
+        "이어지는 뷰는 그대로 둡니다. 뷰는 만들 때의 컬럼 목록만 보여 주므로 새 컬럼은 이어지는 테이블에 나타나지 않습니다.",
         addSource,
       ),
       ...(planned
@@ -499,7 +499,7 @@ export function ruleProposal(change, snap) {
     before?.type && after?.type && kind === "type" ? ` (${before.type} → ${after.type})` : ""
   }${kind === "rename" ? ` (${before.name} → ${after.name})` : ""}. ${
     impact
-      ? `하류 컬럼 ${impact.lineage.length}개, 참조 뷰 ${impact.views.length}개, 외래 키 ${impact.fkIn.length}개가 연결돼 있습니다.`
+      ? `이어지는 테이블 컬럼 ${impact.lineage.length}개, 참조 뷰 ${impact.views.length}개, 외래 키 ${impact.fkIn.length}개가 연결돼 있습니다.`
       : ""
   }`;
   return {
@@ -511,6 +511,14 @@ export function ruleProposal(change, snap) {
     options,
     extra: [],
     notes,
+    // The tables built directly on the source, and whether each one uses the
+    // column: shows why an option has nothing to run.
+    checked: impact
+      ? impact.tableViews.map((v) => ({
+          asset: v,
+          uses: impact.views.includes(v) || impact.lineage.some((l) => l.asset === v),
+        }))
+      : [],
     impact: impact && {
       lineage: impact.lineage.map(({ asset, column, kind, depth, viaDerived }) => ({ asset, column, kind, depth, viaDerived })),
       views: impact.views,
@@ -638,16 +646,16 @@ const AI_SCHEMA = {
 };
 
 const AI_INSTRUCTIONS = `너는 데이터 웨어하우스의 스키마 변경 대응 에이전트다.
-원천 테이블의 구조 변경(컬럼 추가·삭제·이름 변경·타입 변경, 뷰 삭제)이 하류 뷰와 리포트에 주는 영향을 검토하고 대응안을 낸다.
+원천 테이블의 구조 변경(컬럼 추가·삭제·이름 변경·타입 변경, 뷰 삭제)이 이어지는 뷰와 리포트에 주는 영향을 검토하고 대응안을 낸다.
 입력: change(변경 내용), impact(리니지·뷰 참조·외래 키로 계산한 사실), views(관련 뷰 정의), proposal(규칙으로 만든 대응안과 PostgreSQL SQL 초안).
 할 일:
-1. summary: 변경과 하류 영향을 현업 담당자가 이해할 말로 3문장 이내 요약.
+1. summary: 변경과 이어지는 테이블 영향을 현업 담당자가 이해할 말로 3문장 이내 요약.
 2. risk: high/medium/low.
 3. recommended: proposal.options의 id 중 하나(새 옵션을 추가했다면 그 id도 가능). reason: 추천 이유 1~2문장.
-4. options: proposal.options 각각에 대해 같은 id로 description을 다듬는다(title은 그대로 둔다). 감지된 변경의 대응안은 "변경"(하류를 원천의 새 상태에 맞춤), "유지"(하류는 기존 상태 그대로), "되돌림"(원천을 이전 상태로 복구)의 뜻이다. 각 설명에는 실제로 무엇이 바뀌는지, SQL이 없다면 왜 없는지를 쓴다. sql은 그대로 두거나, 비어 있으면 작성하거나, 틀렸으면 고친다. 대응안이 더 있으면 새 id로 최대 1개 추가한다.
+4. options: proposal.options 각각에 대해 같은 id로 description을 다듬는다(title은 그대로 둔다). 감지된 변경의 대응안은 "변경"(이어지는 테이블을 원천의 새 상태에 맞춤), "유지"(이어지는 테이블은 기존 상태 그대로), "되돌림"(원천을 이전 상태로 복구)의 뜻이다. 각 설명에는 실제로 무엇이 바뀌는지, SQL이 없다면 왜 없는지를 쓴다. sql은 그대로 두거나, 비어 있으면 작성하거나, 틀렸으면 고친다. 대응안이 더 있으면 새 id로 최대 1개 추가한다.
 5. extra: 사람이 추가로 하면 좋은 작업을 최대 4개 제안한다(예: 개인정보 여부 확인, 리포트 숫자 비교 검증, 명칭·설명 갱신, 적재 작업 수정).
 SQL 규칙: PostgreSQL. 허용 문장은 ALTER TABLE, ALTER VIEW, DROP VIEW, CREATE [OR REPLACE] VIEW, COMMENT ON COLUMN, UPDATE, GRANT SELECT뿐이다. 입력에 없는 테이블·뷰를 만들거나 언급하지 않는다. CREATE OR REPLACE VIEW는 기존 컬럼의 이름·타입·순서를 바꿀 수 없고 끝에 추가만 된다. 문장은 세미콜론으로 끝낸다. 주석과 $$는 쓰지 않는다.
-입력에 없는 사실(데이터 값, 사용량, 담당자)은 단정하지 않는다. SQL은 사람이 리허설과 승인을 거친 뒤 실행한다는 전제로 쓴다. 모든 문장은 한국어로 쓴다.`;
+입력에 없는 사실(데이터 값, 사용량, 담당자)은 단정하지 않는다. SQL은 사람이 리허설과 승인을 거친 뒤 실행한다는 전제로 쓴다. 모든 문장은 한국어로 쓴다. "상류/하류"라는 말은 쓰지 않고 "원천 테이블", "뒤에 이어지는 테이블"이라고 쓴다.`;
 
 function viewsFor(change, snap, proposal) {
   const ids = new Set(

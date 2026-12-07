@@ -79,14 +79,14 @@ export function ColumnImpact({
       {list.check.length ? (
         <ul className="impact-list">{items(list.check, "check")}</ul>
       ) : (
-        <p className="impact-empty">확인할 하류 컬럼이 없습니다.</p>
+        <p className="impact-empty">확인할 뒤 테이블 컬럼이 없습니다.</p>
       )}
       {list.notes.map((n) => (
         <p key={n} className="impact-note-text">
           {n}
         </p>
       ))}
-      <h4>영향 경로 (컬럼 리니지)</h4>
+      <h4>영향 경로 (뒤에 이어지는 테이블)</h4>
       {impact.lineage.length ? (
         <ul className="impact-path">
           {impact.lineage.map((l) => (
@@ -99,7 +99,7 @@ export function ColumnImpact({
           ))}
         </ul>
       ) : (
-        <p className="impact-empty">이 컬럼을 이어받는 하류 컬럼이 없습니다.</p>
+        <p className="impact-empty">이 컬럼을 이어받는 뒤 테이블 컬럼이 없습니다.</p>
       )}
       <h4>참조 관계</h4>
       <dl className="impact-refs">

@@ -62,7 +62,7 @@ const descriptions: Record<Page, string> = {
   catalog: "PostgreSQL 테이블과 SQL 뷰의 스키마·행 수를 조회합니다.",
   lineage: "실제 SQL 뷰의 데이터 흐름과 영향 범위를 확인합니다.",
   schema:
-    "원천 테이블의 구조 변경을 감지하고, AI 에이전트가 하류 영향과 대응안을 제시합니다.",
+    "원천 테이블의 구조 변경을 감지하고, AI 에이전트가 뒤에 이어지는 테이블에 주는 영향과 대응안을 제시합니다.",
   custom: "DW 데이터에 질문하고 OpenAI 분석과 매출 시나리오를 확인합니다.",
   settings: "DB에 저장되는 워크스페이스 설정과 데이터 정보를 관리합니다.",
   sqlagent:
@@ -593,7 +593,7 @@ export default function App() {
                 {pendingChanges.length > 0 && (
                   <button className="schema-notice" onClick={() => navigate("schema")}>
                     원천 테이블 구조 변경 {pendingChanges.length}건이 감지됐습니다(
-                    {[...new Set(pendingChanges.map((c) => c.asset))].join(", ")}). 하류 영향과 대응안 보기 →
+                    {[...new Set(pendingChanges.map((c) => c.asset))].join(", ")}). 영향과 대응안 보기 →
                   </button>
                 )}
                 <LineagePage

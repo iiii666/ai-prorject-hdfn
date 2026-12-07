@@ -119,7 +119,7 @@ export function checklist(impact: Impact, change: ChangeKind): Checklist {
     for (const v of rebuild)
       add(must, v, "", views.includes(v)
         ? "이 컬럼을 참조하는 뷰입니다. 삭제 후 다시 만들어야 타입을 바꿀 수 있습니다."
-        : "위 뷰에 의존하는 하류 뷰입니다. 함께 삭제 후 다시 만들어야 합니다.");
+        : "위 뷰에 뒤에 이어지는 뷰입니다. 함께 삭제 후 다시 만들어야 합니다.");
     for (const f of fkViews)
       for (const v of f.views)
         add(must, v, "", `외래 키 컬럼 ${f.fk.asset}.${f.fk.column}을 참조하는 뷰입니다. 함께 다시 만들어야 합니다.`);
@@ -132,7 +132,7 @@ export function checklist(impact: Impact, change: ChangeKind): Checklist {
     for (const v of views)
       add(must, v, "", "이 컬럼을 사용합니다. 정의에서 빼거나 다른 컬럼으로 바꿔야 합니다.");
     for (const v of rebuild.filter((v) => !views.includes(v)))
-      add(must, v, "", "위 뷰에 의존하는 하류 뷰입니다. 함께 다시 만들어야 합니다.");
+      add(must, v, "", "위 뷰에 뒤에 이어지는 뷰입니다. 함께 다시 만들어야 합니다.");
     for (const f of fkIn)
       add(must, f.asset, f.column, "이 컬럼을 가리키는 외래 키입니다. 제약을 지우거나 다른 키로 바꿔야 합니다.");
     for (const l of copies)
@@ -148,7 +148,7 @@ export function checklist(impact: Impact, change: ChangeKind): Checklist {
       add(check, l.asset, l.column, computedWhat(l, "결과 숫자가 달라질 수 있으니 검증하세요."));
     for (const f of fkIn)
       add(check, f.asset, f.column, "이 값을 참조합니다. 기존 값과 계속 맞는지 확인하세요.");
-    notes.push("구조는 그대로라 DB 오류는 나지 않습니다. 하류 숫자가 조용히 달라지는 것이 위험합니다.");
+    notes.push("구조는 그대로라 DB 오류는 나지 않습니다. 뒤에 이어지는 테이블의 숫자가 조용히 달라지는 것이 위험합니다.");
   }
   return { must: [...must.values()], check: [...check.values()], notes };
 }

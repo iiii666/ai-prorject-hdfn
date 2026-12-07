@@ -129,7 +129,7 @@ function ColumnList({
         <small>
           {view
             ? `가져옴 ${copied} · 이 뷰에서 생성 ${derived}`
-            : `하류에서 사용 ${used} · 미사용 ${columns.length - used}`}
+            : `뒤 테이블에서 사용 ${used} · 미사용 ${columns.length - used}`}
         </small>
       </h4>
       <ul className="column-list">
@@ -181,12 +181,12 @@ function ColumnList({
                   <span className="col-tag">출처 확인 불가</span>
                 ) : c.usedBy.length ? (
                   <>
-                    <span className="col-tag used">하류 사용 {c.usedBy.length}</span>→{" "}
+                    <span className="col-tag used">뒤에서 사용 {c.usedBy.length}</span>→{" "}
                     {c.usedBy.slice(0, 3).map(ref)}
                     {c.usedBy.length > 3 && ` 외 ${c.usedBy.length - 3}`}
                   </>
                 ) : (
-                  <span className="col-tag">하류에서 사용하지 않음</span>
+                  <span className="col-tag">뒤에서 사용 안 함</span>
                 )}
               </div>
             </li>
@@ -366,11 +366,11 @@ export function LineagePage({
                 0,
               ),
             ),
-            "하류 뷰 컬럼이 읽는 상류 컬럼",
+            "뒤 테이블 컬럼이 읽는 앞 테이블 컬럼",
           ],
           ["SQL 의존 관계", num(data.edges.length), "실제 뷰 정의 기준"],
           asset
-            ? ["영향 받는 자산", num(down.length), "선택 자산의 전체 하류"]
+            ? ["영향 받는 자산", num(down.length), "선택한 테이블 뒤에 이어지는 전체"]
             : ["원천 테이블", num(lineageAssets.filter((a) => !a.depth).length), "의존 단계 0"],
         ].map(([a, b, c]) => (
           <article key={a}>
@@ -433,9 +433,9 @@ export function LineagePage({
                 value={direction}
                 onChange={(e) => setDirection(e.target.value)}
               >
-                <option value="both">상·하류 모두</option>
-                <option value="up">상류만</option>
-                <option value="down">하류만</option>
+                <option value="both">앞뒤 모두</option>
+                <option value="up">가져오는 테이블만</option>
+                <option value="down">뒤에 이어지는 테이블만</option>
               </select>
             </div>
           </div>
@@ -568,28 +568,28 @@ export function LineagePage({
                   onSelect={setSelected}
                   onImpact={setImpactColumn}
                 />
-                <h4>상류 자산 {up.length}개</h4>
+                <h4>가져오는 테이블 {up.length}개</h4>
                 <div className="chips">
                   {up.map((id) => (
                     <button key={id} onClick={() => setSelected(id)}>
                       {id}
                     </button>
                   ))}
-                  {!up.length && <span>상류 SQL 의존 관계 없음</span>}
+                  {!up.length && <span>가져오는 테이블 없음(원천 테이블)</span>}
                 </div>
-                <h4>하류 자산 {down.length}개</h4>
+                <h4>뒤에 이어지는 테이블 {down.length}개</h4>
                 <div className="chips">
                   {down.map((id) => (
                     <button key={id} onClick={() => setSelected(id)}>
                       {id}
                     </button>
                   ))}
-                  {!down.length && <span>하류 SQL 의존 관계 없음</span>}
+                  {!down.length && <span>뒤에 이어지는 테이블 없음</span>}
                 </div>
                 <div className="impact-note">
                   <ShieldCheck size={18} />
                   <span>
-                    스키마 변경 시 하류 뷰 {down.length}개의 영향 검토가 필요합니다.
+                    스키마 변경 시 뒤에 이어지는 테이블 {down.length}개의 영향 검토가 필요합니다.
                     API 코드의 직접 조회 관계는 이 그래프에 포함하지 않습니다.
                   </span>
                 </div>
@@ -606,7 +606,7 @@ export function LineagePage({
                 <h3>전체 데이터 흐름</h3>
                 <p>
                   노드를 클릭하거나 위 검색창에서 자산을 찾으면 그 자산의
-                  상류·하류 흐름만 강조됩니다. 같은 노드를 다시 클릭하면 이
+                  가져오는 테이블과 뒤에 이어지는 테이블만 강조됩니다. 같은 노드를 다시 클릭하면 이
                   전체 보기로 돌아옵니다.
                 </p>
                 <dl>
@@ -623,7 +623,7 @@ export function LineagePage({
                     </div>
                   ))}
                 </dl>
-                <h4>하류 영향이 큰 자산</h4>
+                <h4>뒤에 이어지는 테이블이 많은 자산</h4>
                 <div className="chips">
                   {lineageAssets
                     .map((a) => ({ id: a.id, n: related(a.id, "down", data.edges).length }))
@@ -632,7 +632,7 @@ export function LineagePage({
                     .slice(0, 6)
                     .map((a) => (
                       <button key={a.id} onClick={() => pick(a.id)}>
-                        {a.id} · 하류 {a.n}
+                        {a.id} · 뒤 테이블 {a.n}
                       </button>
                     ))}
                 </div>
