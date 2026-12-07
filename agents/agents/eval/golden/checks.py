@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 
 from ...db import SqlError
 from ...harness.policy import input_gate, mask_small_groups, numbers_in, output_gate
+from ...intent import check_intent
 from ...privacy import protect
 from ...sqlguard import check as check_sql
 from ...tools.sql_tools import PAYLOADS
@@ -76,6 +77,12 @@ class Checker:
         if not p.ok:
             add("privacy_block", "error", f"개인정보 보호 정책이 막아 에이전트가 실행할 수 없다: {p.reason}")
             return out, None
+        intent = check_intent(task["question"], p.sql)
+        if intent["status"] == "review":
+            reasons = [c["condition"] for c in intent["checks"] if c["status"] == "review"]
+            add("intent_review", "error",
+                f"의도 검사가 정답 SQL을 '확인 필요'로 본다({', '.join(reasons)}). 같은 SQL로 답한 에이전트도 실패한다. "
+                "날짜는 반열린 구간(>= 시작 AND < 다음 시작), 기간은 절대 기간으로 쓴다")
         try:
             gold = self.gold(sql)
             again = _run(self.db, sql)

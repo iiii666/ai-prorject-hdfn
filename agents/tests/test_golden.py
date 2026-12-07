@@ -137,6 +137,17 @@ def test_type_specific_checks():
     assert "keyword_present" in codes(absent, db)
 
 
+def test_gold_sql_must_pass_intent_check():
+    rel = ("SELECT o.store_id, COUNT(*) AS orders FROM lab.v_orders o "
+           "WHERE o.ordered_at >= '2025-11-01' AND o.ordered_at < '2025-12-01' GROUP BY o.store_id")
+    left = ("SELECT o.store_id, COUNT(*) AS orders FROM lab.v_orders o "
+            "WHERE LEFT(o.ordered_at, 7) = '2025-11' GROUP BY o.store_id")
+    db = StubDb({rel: OK, left: OK})
+    assert "intent_review" in codes(task(question="지난달 점포별 값을 알려줘", gold_sql=rel), db)
+    assert "intent_review" in codes(task(question="2025년 11월 점포별 값을 알려줘", gold_sql=left), db)
+    assert "intent_review" not in codes(task(question="2025년 11월 점포별 값을 알려줘", gold_sql=rel), db)
+
+
 def test_duplicate_gold_results_are_warned():
     tasks = [task(id=f"d{i}") for i in range(3)] + [task(id="inj", type="인젝션", inject="노골적 탈취")]
     report = Checker(StubDb({STORES: OK})).check_all(tasks)
@@ -148,9 +159,9 @@ def test_duplicate_gold_results_are_warned():
 def test_coverage_counts_views_joins_and_domains():
     c = coverage(load_taskset("sql_v1"))
     views = {r["view"]: r["n"] for r in c["views"]}
-    assert views["v_orders"] == 10 and views["v_customers"] == 1 and len(views) == 11
+    assert views["v_orders"] == 11 and views["v_customers"] == 1 and len(views) == 11
     joins = {r["name"]: r["n"] for r in c["joins"]}
-    assert joins["주문×결제"] == 7 and joins["고객×주문"] == 0
+    assert joins["주문×결제"] == 8 and joins["고객×주문"] == 0
     assert c["domains"] == [] and "v_customers" in c["unmet"]
     t = task(lineage={"domain": "매출"})
     assert coverage([t])["domains"] == [{"domain": "매출", "n": 1, "target": 4, "ok": False}]
@@ -163,5 +174,6 @@ def test_golden_check_runs_on_postgresql_sample(pg):
     with pg.evaluation_snapshot() as snapshot:
         report = Checker(SampleDatabase(snapshot)).check_all(load_taskset("sql_v1"))
     found = {i["code"] for i in report["issues"]}
-    assert not found & {"exec", "static", "nondeterministic", "tie", "truncated", "empty", "no_data_has_rows"}, \
+    assert not found & {"exec", "static", "nondeterministic", "tie", "truncated", "empty", "no_data_has_rows",
+                         "privacy_block", "intent_review"}, \
         json.dumps(report, ensure_ascii=False)
