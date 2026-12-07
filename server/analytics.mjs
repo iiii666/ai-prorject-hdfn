@@ -1,4 +1,5 @@
-import { all, one, tableNames, columns, countRows, dateAdd } from "./db.mjs";
+import { all, one, dateAdd } from "./db.mjs";
+export { catalog } from "./catalog.mjs";
 export const ratio = (n, d) => (d ? +((n / d) * 100).toFixed(2) : null);
 export const change = (a, b) => (b ? +(((a - b) / b) * 100).toFixed(2) : null);
 export const settings = async () =>
@@ -348,25 +349,6 @@ export async function analytics(f) {
       })),
     },
     insights,
-  };
-}
-export async function catalog() {
-  const seed = await one("SELECT * FROM seed_info");
-  const known = new Set((await tableNames()).map((r) => r.name));
-  return {
-    assets: await Promise.all(
-      (await all("SELECT * FROM asset_metadata"))
-        .filter((a) => known.has(a.id))
-        .map(async (a) => ({
-          ...a,
-          rows: (await countRows(a.id)).count,
-          columns: await columns(a.id),
-          updatedAt: seed.created_at,
-        })),
-    ),
-    edges: await all("SELECT source,target FROM asset_edges"),
-    pipelines: await all("SELECT * FROM pipeline_runs"),
-    updatedAt: seed.created_at,
   };
 }
 export async function orderList(f, params) {

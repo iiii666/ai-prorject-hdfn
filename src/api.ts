@@ -122,13 +122,44 @@ export type Analytics = {
 export type Asset = {
   id: string;
   name: string;
+  /** PostgreSQL schema (public, lab) */
+  schema: string;
+  kind: "table" | "view";
+  /** Stage label from asset_metadata, or TABLE/VIEW when not registered */
   type: string;
+  /** SQL dependency distance from the source tables */
+  depth: number;
+  /** Has a human-written entry in asset_metadata */
+  registered: boolean;
+  /** Application-only table with no metadata and no view dependency */
+  internal: boolean;
   domain: string;
   description: string;
   owner: string;
   rows: number;
-  columns: { name: string; type: string; pk: number }[];
+  columns: AssetColumn[];
   updatedAt: string;
+};
+export type ColumnRef = { asset: string; column: string };
+export type AssetColumn = {
+  name: string;
+  type: string;
+  pk: number;
+  /** Korean business name ("" when unknown) */
+  label: string;
+  /** View columns only: copied from a source column, computed in the view, or unreadable */
+  origin?:
+    | { kind: "copy"; source: ColumnRef }
+    | { kind: "derived"; expr: string; inputs: ColumnRef[] }
+    | { kind: "unknown" };
+  /** Downstream view columns that read this column */
+  usedBy: (ColumnRef & { kind: "copy" | "derived" })[];
+  /** Views that reference this column in any clause (select, join, where…) */
+  viewRefs: string[];
+  /** Foreign key columns that point at this column */
+  fkIn: ColumnRef[];
+  /** The column this column references as a foreign key */
+  fkOut: ColumnRef | null;
 };
 export type Catalog = {
   assets: Asset[];

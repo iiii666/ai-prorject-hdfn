@@ -94,7 +94,17 @@ test("all analytics queries execute in PostgreSQL and reconcile to raw payments"
 });
 test("catalog reads real PostgreSQL metadata and row counts", async () => {
   const c = await catalog();
-  assert.equal(c.assets.length, 16);
+  assert.equal(c.assets.filter((a) => a.registered).length, 16);
+  const { n: objects } = await one(
+    "SELECT COUNT(*) n FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace WHERE (s.nspname=current_schema() OR s.nspname='lab') AND c.relkind IN ('r','p','v','m')",
+  );
+  assert.equal(c.assets.length, objects);
+  // Edges come from pg_depend, i.e. the actual view definitions.
+  const edges = new Set(c.edges.map((e) => `${e.source}>${e.target}`));
+  for (const e of ["orders>dw_fact_orders", "payments>dw_fact_orders", "dw_fact_orders>mart_sales_daily",
+    "customers>mart_customer_ltv", "mart_sales_daily>report_sales", "stores>report_sales"])
+    assert.ok(edges.has(e), e);
+  assert.equal(c.assets.find((a) => a.id === "report_sales").depth, 3);
   const orders = c.assets.find((a) => a.id === "orders");
   assert.ok(orders.columns.some((c) => c.name === "id" && c.pk === 1));
   assert.equal(orders.rows, (await one("SELECT COUNT(*) n FROM orders")).n);

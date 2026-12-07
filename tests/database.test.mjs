@@ -187,18 +187,104 @@ test("new persisted transaction changes queries, categories and actual catalog c
 });
 test("catalog columns, rows and SQL dependency edges correspond to database objects", async () => {
   const c = await catalog();
-  assert.equal(c.assets.length, 16);
+  const objects = (
+    await all(
+      "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'",
+    )
+  ).map((o) => o.name);
+  assert.deepEqual(c.assets.map((a) => a.id).sort(), objects.sort());
+  assert.equal(c.assets.filter((a) => a.registered).length, 16);
   for (const a of c.assets) {
     assert.ok(a.columns.length > 0);
     assert.equal(a.rows, (await one(`SELECT COUNT(*) n FROM "${a.id}"`)).n);
   }
-  for (const e of c.edges) {
-    const sql = (
-      await one("SELECT sql FROM sqlite_master WHERE name=?", [e.target])
-    ).sql;
-    assert.ok(sql.includes(e.source));
-  }
+  // Column aliases such as "COUNT(*) AS orders" must not become edges.
+  assert.deepEqual(
+    c.edges.map((e) => `${e.source}>${e.target}`).sort(),
+    [
+      "customers>mart_customer_ltv",
+      "dw_fact_orders>mart_customer_ltv",
+      "dw_fact_orders>mart_sales_daily",
+      "mart_customer_ltv>report_customers",
+      "mart_sales_daily>report_sales",
+      "orders>dw_fact_orders",
+      "payments>dw_fact_orders",
+      "stores>report_sales",
+    ],
+  );
+  const depth = Object.fromEntries(c.assets.map((a) => [a.id, a.depth]));
+  assert.deepEqual(
+    [depth.orders, depth.dw_fact_orders, depth.mart_customer_ltv, depth.report_customers],
+    [0, 1, 2, 3],
+  );
+  // Tables outside every view dependency and without metadata are app-internal.
+  assert.ok(c.assets.find((a) => a.id === "settings").internal);
+  assert.ok(!c.assets.find((a) => a.id === "orders").internal);
   assert.equal(c.pipelines.length, 4);
+});
+test("catalog columns carry Korean labels and column-level lineage", async () => {
+  const c = await catalog();
+  const col = (id, name) =>
+    c.assets.find((a) => a.id === id).columns.find((x) => x.name === name);
+  // Every business column has a label; copied view columns inherit theirs.
+  for (const a of c.assets.filter((a) => !a.internal))
+    for (const x of a.columns) assert.ok(x.label, `${a.id}.${x.name}`);
+  assert.equal(col("report_sales", "store_name").label, "점포명");
+  assert.deepEqual(col("dw_fact_orders", "amount").origin, {
+    kind: "copy",
+    source: { asset: "payments", column: "amount" },
+  });
+  assert.deepEqual(col("report_sales", "store_name").origin.source, {
+    asset: "stores",
+    column: "name",
+  });
+  const sales = col("mart_sales_daily", "sales").origin;
+  assert.equal(sales.kind, "derived");
+  assert.deepEqual(sales.inputs, [{ asset: "dw_fact_orders", column: "amount" }]);
+  // Tables have no origin and list the downstream columns that read them.
+  assert.equal(col("payments", "amount").origin, undefined);
+  assert.deepEqual(
+    col("payments", "amount").usedBy.map((u) => `${u.asset}.${u.column}`),
+    ["dw_fact_orders.amount"],
+  );
+  assert.ok(
+    c.assets.every((a) => a.columns.every((x) => x.origin?.kind !== "unknown")),
+  );
+});
+test("catalog columns carry the references a change impact needs", async () => {
+  const c = await catalog();
+  const col = (id, name) =>
+    c.assets.find((a) => a.id === id).columns.find((x) => x.name === name);
+  // orders.id: used by dw_fact_orders (select and join), pointed at by three FKs.
+  assert.deepEqual(col("orders", "id").viewRefs, ["dw_fact_orders"]);
+  assert.deepEqual(
+    col("orders", "id").fkIn.map((f) => `${f.asset}.${f.column}`).sort(),
+    ["app_sessions.order_id", "order_items.order_id", "payments.order_id"],
+  );
+  // payments.order_id is not an output column but the JOIN still depends on it.
+  assert.deepEqual(col("payments", "order_id").usedBy, []);
+  assert.deepEqual(col("payments", "order_id").viewRefs, ["dw_fact_orders"]);
+  assert.deepEqual(col("payments", "order_id").fkOut, { asset: "orders", column: "id" });
+  assert.equal(col("payments", "amount").fkOut, null);
+});
+test("lineage follows view definitions instead of a stored edge list", async () => {
+  db.exec("BEGIN");
+  try {
+    db.exec(
+      "CREATE VIEW report_store_orders AS SELECT s.name, COUNT(*) AS orders FROM report_sales r JOIN stores s ON s.id=r.store_id GROUP BY s.name",
+    );
+    const c = await catalog();
+    const view = c.assets.find((a) => a.id === "report_store_orders");
+    assert.ok(view && !view.registered && view.kind === "view");
+    assert.equal(view.type, "VIEW");
+    assert.equal(view.depth, 4);
+    assert.deepEqual(
+      c.edges.filter((e) => e.target === "report_store_orders").map((e) => e.source).sort(),
+      ["report_sales", "stores"],
+    );
+  } finally {
+    db.exec("ROLLBACK");
+  }
 });
 test("order search and pagination preserve filtered totals without duplicate pages", async () => {
   const a = await orderList(await f("store=2"), new URLSearchParams("page=1")),

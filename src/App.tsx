@@ -126,7 +126,7 @@ export default function App() {
     [dialog, setDialog] = useState<{ title: string; body: string } | null>(
       null,
     ),
-    [selectedAsset, setSelectedAsset] = useState("dw_fact_orders"),
+    [selectedAsset, setSelectedAsset] = useState(""),
     [exporting, setExporting] = useState(false);
   const query = filters ? new URLSearchParams(filters).toString() : "";
   const analysis = useApi<Analytics>(

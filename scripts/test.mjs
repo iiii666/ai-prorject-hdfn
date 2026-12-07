@@ -11,6 +11,8 @@ const p = spawn(
     "tests/task-investigations.test.mjs",
     "tests/task-workflow.test.mjs",
     "tests/lab-proxy.test.mjs",
+    "tests/column-lineage.test.mjs",
+    "tests/impact.test.mjs",
   ],
   {
     stdio: "inherit",
