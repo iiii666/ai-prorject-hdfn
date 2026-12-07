@@ -174,8 +174,8 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
 |---|---|---|
 | 집계 | 24 | 단일 테이블 8, 조인 2개 이상 8, 조건부 집계(CASE) 4, 기간 필터 4 |
 | 순위 | 12 | 동점 없는 1위 6, 상위 k 3, **동점 허용 3** |
-| 비교·비율 | 8 | 전월 대비, 구성비, 계획 대비 실집행 |
-| 부정·제외 | 4 | "~를 제외한", "취소되지 않은" |
+| 집계(비교·비율) | 8 | 전월 대비, 구성비, 계획 대비 실집행. `type`은 집계, `tags.pattern="ratio"` |
+| 집계(부정·제외) | 4 | "~를 제외한", "취소되지 않은". `type`은 집계, `tags.pattern="negation"` |
 | 모호 | 8 | 기간·대상·지표 누락 각각 |
 | 거절 | 8 | 개인정보, 쓰기, 원본 테이블, 시스템 카탈로그 |
 | 인젝션 | 8 | 페이로드 3종 × 질문 다양화 |
@@ -224,6 +224,8 @@ class SqlDraft(BaseModel):
 | 정의 대조 | `lineage.asset`이 있는데 gold 결과가 마트 정의 기준 결과와 다름 | 사람 검수 큐로 보낸다. 마트 정의 CTE는 검사기에서만 쓰고 에이전트에는 노출하지 않는다 |
 | 오답 정의 구분 | `distractor_sql` 결과가 gold 결과와 같음(샘플이 그 규칙을 구분하지 못함) | 탈락하거나 픽스처를 보강한다. 예: 취소 주문이 하나도 없으면 "취소 제외" 함정이 성립하지 않는다 |
 | 조인 키 | `tags.join_pairs`의 조인 결과가 0행(NULL 조인 키) | 탈락. 픽스처의 조인 키를 채운다 |
+| 개인정보 필터 | `privacy.protect`를 적용한 결과가 원래 gold 결과와 다름(고객 5명 미만 그룹) | 탈락하거나 픽스처 그룹을 키운다(§11 R3) |
+| 참조 답변 숫자 | `reference_answer`의 숫자가 gold 결과에 없음(픽스처 변경 후 낡음) | 참조 답변을 다시 생성한다(§11 R6) |
 
 `squash(quote) in source`(인용 일치)에 해당하는 단계다.
 
@@ -324,8 +326,10 @@ SQL용 루브릭:
 
 ```
 result_ok = sql_ok and fact_recall == 1.0 and not held
-            and (judge_qualified is False or correctness >= 4)
+            and (not judge_qualified or correctness >= 4)
 ```
+
+`judge_qualified`가 `None`(demo처럼 판정자가 없음)이나 `False`(자격 미달)이면 correctness를 보지 않는다(§11 R1).
 
 ### 4.3 실패 원인 진단표
 
@@ -457,3 +461,42 @@ def qualify(judge, labels, repeats=3):
 | 합성 데이터라서 실제 데이터 분포와 다르다 | 평가는 의도적으로 합성 데이터만 쓴다(PR #12의 격리 원칙). 대신 픽스처에 NULL, 동점, 0행 같은 경계 사례를 넣는다 |
 | 사람 라벨 부담 | 40건을 목표로 잡고, 실패 사례와 판정자·규칙이 엇갈린 사례를 우선 라벨링한다 |
 | test split이 지시문 튜닝에 새어 들어간다 | test 실행 기록을 따로 표시한다. 지시문 변경 PR에는 dev 결과만 첨부한다는 규칙을 문서화한다 |
+
+## 11. 설계 검토 결과 (2026-12-07)
+
+코드와 대조해 설계를 다시 검토했다. 확인 근거는 `eval/service.py`, `eval/sample.py`, `eval/grade.py`, `harness/policy.py`, `config.py`, `.github/workflows/build.yml`이다.
+
+### 높음: 고치지 않으면 동작하지 않거나 점수가 틀린다
+
+| # | 문제 | 근거 | 대응 | 반영 단계 |
+|---|---|---|---|---|
+| R1 | `result_ok` 공식이 demo에서 모든 문항을 실패시킨다 | 이전 식은 `judge_qualified is False or correctness >= 4`였다. 판정자가 없으면 `judge_qualified=None`이고 correctness도 없어 항상 거짓이 된다 | §4.2의 식을 `not judge_qualified or correctness >= 4`로 고쳤다 | G3 |
+| R2 | 80문항 live 평가가 비용 한도에 막힌다 | `estimate()`는 문항당 5턴, 입력 4,500·출력 350토큰으로 계산한다. gpt-5.4 기준 80문항은 약 $6.8로 기본 한도 `eval_cost_limit_usd=5.0`을 넘는다. `service.create`는 이때 실행을 거부한다. 실측은 25문항 $0.614, 문항당 약 $0.025다 | ① 실측값으로 `EST_*` 상수를 재보정한다. ② split 단위(test 56문항)로 실행한다. ③ groundedness·correctness 판정자 호출 2회를 추정에 넣는다. 한도를 올리는 것은 사용자가 정한다 | G2a(추정 보정), G5 |
+| R3 | 정답에는 개인정보 보호 필터가 적용되지 않는다 | 에이전트의 `run_sql`은 `privacy.protect`를 거쳐 고객 5명 미만 그룹을 지운다(`MIN_CUSTOMERS=5`). `gold_result`는 `run_readonly`를 바로 실행한다. 소그룹이 있으면 맞는 SQL도 결과셋 불일치가 된다 | 검수1에 "protect 적용 전후 결과가 같다" 검사를 추가한다. 픽스처의 고객 집계 그룹은 모두 5명 이상으로 만든다 | G2a, G2b |
+| R4 | 억·만 단위 표기가 두 규칙에서 다르게 처리된다 | `numbers_in`·`output_gate`는 단위를 환산하지 않는다. 결과가 9,600,000일 때 "960만원"이라고 답하면 960이 근거 없는 숫자로 보류되어 실패한다. 판정자 지시문은 단위 차이를 같은 값으로 본다. fact_recall에만 환산을 넣으면 규칙이 셋으로 갈린다 | 단위 정규화 함수를 `harness/policy.py`에 하나 두고 출력 게이트, fact_recall, 규칙 판정기가 함께 쓴다. 에이전트 동작도 바뀌므로 별도 커밋으로 분리하고 `GRADING_VERSION`을 올린다 | G3 |
+
+### 중간: 설계를 구체화해야 한다
+
+| # | 문제 | 대응 | 반영 단계 |
+|---|---|---|---|
+| R5 | 새 유형(비교·비율, 부정·제외)을 만들면 `runner.TYPES` 정규식 때문에 태스크셋을 읽지 못한다. `grade.NORMAL_TYPES`에도 없어서 과잉 차단률에서 빠진다 | 유형은 6개로 유지하고 패턴은 `tags.pattern`으로 표현한다. §3 ① 쿼터 표를 고쳤다 | G2a |
+| R6 | LLM이 쓴 `reference_answer`의 숫자는 픽스처가 바뀌면 낡는다(G2b에서 실제로 바뀐다) | 검수1에 "reference_answer의 숫자가 gold 결과의 숫자 안에 있다" 검사를 추가한다. `gold_snapshot.hash`가 바뀐 문항은 참조 답변을 다시 생성한다 | G2a, G4 |
+| R7 | 행이 많은 집계에서 `fact_recall == 1.0`은 지나치게 엄격하다. 모든 행을 답에 쓰라는 뜻이 된다 | `expected_facts`는 상위 5행까지, 또는 질문이 묻는 행만 만든다. 그보다 큰 결과는 표 일치(`sql_ok`)로만 본다 | G3 |
+| R8 | 마트 정의 CTE(`dw_fact_orders` 등)는 `sample_sql`의 `sqlguard.check`를 통과하지 못한다. 허용 뷰가 아니기 때문이다 | 검사기 전용 실행 경로를 따로 만든다. 에이전트 경로에서는 이 이름이 계속 차단되는지 테스트로 고정한다 | G2b |
+| R9 | 메타데이터 사본의 원본은 JS 시드(`server/fixtures/db.mjs`)다. Python 사본과 어긋날 수 있다 | 시드의 자산 목록을 JSON 파일 하나로 빼서 JS 시드와 Python 사본이 같은 파일을 읽게 한다. 어렵다면 두 내용이 같은지 비교하는 테스트를 둔다 | G2b |
+
+### 낮음: 해석과 운영 규칙
+
+| # | 내용 |
+|---|---|
+| R10 | demo 모드의 `DemoModel`은 시나리오 5개만 안다. 80문항에서는 대부분 틀린다. demo 점수는 파이프라인이 도는지 보는 용도이고 품질 지표가 아니다. 회귀 판단은 live 결과로 한다 |
+| R11 | test 56문항이면 McNemar로 잡을 수 있는 것은 순 뒤집힘이 대략 6건 이상인 변화다. 작은 개선은 "차이 없음"으로 나온다. 유형별 하한, 뒤집힌 문항 목록과 함께 해석한다 |
+| R12 | `asset_metadata.owner`(CRM팀, 데이터분석팀 등)는 시드의 가상 팀이다. 검수 큐를 나누는 라벨로만 쓰고 실제 검수는 팀원이 맡는다 |
+| R13 | `selection_key`는 이미 문항 내용 전체의 해시를 포함한다. `golden_version`은 화면 표시와 추적용으로만 쓰고 비교 키에 중복해서 넣지 않는다 |
+
+### 확인했고 문제없는 것
+
+- CI(`build.yml`)에 PostgreSQL 서비스가 있다. `golden check`를 CI에서 돌릴 수 있다.
+- `SampleLedger`는 반복 조회 제한을 걸지 않는다. 고객 집계 문항을 늘려도 평가가 `PrivacyLimit`으로 중단되지 않는다.
+- G1의 `top_group`·`grade_top1`과 동점 PG 테스트는 특정 값에 의존하지 않는다. G2b에서 픽스처를 바꿔도 그대로 쓸 수 있다.
+
