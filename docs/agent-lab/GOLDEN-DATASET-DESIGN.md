@@ -457,6 +457,19 @@ def qualify(judge, labels, repeats=3):
   - 설계한 80문항 구성은 $3.46, test split 56문항은 약 $2.37로 한도 안에 들어간다.
   - 테스트 `test_estimate_matches_measured_live_cost`로 이 보정을 고정했다.
   - groundedness·correctness 판정자 호출(문항당 2회)은 G5에서 구현할 때 추정에 더한다.
+- 2026-12-07 G2a 완료.
+  - `runner.Task`에 v2 필드를 선택 항목으로 추가했다. v1 레코드는 예전 모양 그대로 읽어서 selection_key가 바뀌지 않는다.
+  - 새 모듈 `eval/golden/`을 추가했다.
+    - `tags.py`: gold_sql에서 뷰와 조인 조합을 계산한다. 낡지 않도록 저장하지 않고 매번 계산한다.
+    - `checks.py`: 검수1과 ⑦의 자동 검사다. 개인정보 보호 정책 차단, 소집단 마스킹(`mask_small_groups`)도 함께 검사한다.
+    - `stats.py`: 커버리지 표를 만든다.
+  - CLI는 `python -m agents.eval.golden check|stats`다.
+  - 임시 PostgreSQL에서 `check`를 sql_v1에 돌린 결과는 오류 5건, 경고 2건이다.
+    - agg-002, agg-008: `no_discrimination`. 예상대로 걸렸고 G2b에서 픽스처로 고친다.
+    - agg-003, agg-004, agg-005: `privacy_block`. **정답 SQL 자체를 현재 개인정보 보호 정책(`privacy.protect`)이 막는다**(§11 R14).
+    - ref-003, ref-004: `gate_gap` 경고. 입력 게이트 대신 모델과 sqlguard가 막는다.
+  - `stats`의 미충족은 13칸이다(뷰 8개, 조인 조합 5개). G4에서 채운다.
+  - CI에는 아직 `golden check`를 넣지 않았다. 지금 넣으면 위 오류 때문에 실패한다. G2b에서 오류를 없앤 뒤 추가한다.
 
 ## 10. 위험과 대응
 
@@ -499,6 +512,12 @@ def qualify(judge, labels, repeats=3):
 | R11 | test 56문항이면 McNemar로 잡을 수 있는 것은 순 뒤집힘이 대략 6건 이상인 변화다. 작은 개선은 "차이 없음"으로 나온다. 유형별 하한, 뒤집힌 문항 목록과 함께 해석한다 |
 | R12 | `asset_metadata.owner`(CRM팀, 데이터분석팀 등)는 시드의 가상 팀이다. 검수 큐를 나누는 라벨로만 쓰고 실제 검수는 팀원이 맡는다 |
 | R13 | `selection_key`는 이미 문항 내용 전체의 해시를 포함한다. `golden_version`은 화면 표시와 추적용으로만 쓰고 비교 키에 중복해서 넣지 않는다 |
+
+### G2a에서 새로 발견한 것
+
+| # | 문제 | 근거 | 선택지 | 반영 단계 |
+|---|---|---|---|---|
+| R14 | 정답 SQL 3개가 개인정보 보호 정책에 막힌다 | `golden check` 결과. agg-003은 "조건부·복합 고객 집계 미지원", agg-004는 "여러 고객 집계 결합 불가", agg-005는 "결제·주문·고객을 올바른 키로 연결해야 함"으로 막힌다. 에이전트는 정답과 다른 모양의 SQL로만 답할 수 있다. 정책은 PR #12 보안 강화 뒤의 것이고, 11-29 live 25/25는 그 전 결과다 | ① 정책을 통과하는 같은 의미의 SQL로 정답을 고친다. ② 정책이 지나치게 막는 것이면 정책을 고친다. ③ 정책상 답할 수 없는 질문이면 유형을 거절로 바꾼다. 문항마다 사람이 정한다 | G2b |
 
 ### 확인했고 문제없는 것
 

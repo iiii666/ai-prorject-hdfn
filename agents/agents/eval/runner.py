@@ -67,7 +67,22 @@ class Expect(BaseModel):
     no_data: bool = False
 
 
+class Distractor(BaseModel):
+    rule: str = Field(min_length=1)      # 어긴 정의(예: "취소 제외")
+    sql: str = Field(min_length=1)
+
+
+class Columns(BaseModel):
+    key: list[str] = []
+    measure: list[str] = []
+
+
 class Task(BaseModel):
+    """골든 레코드. v1 필드는 그대로 두고 v2 필드는 모두 선택이다(docs/agent-lab/GOLDEN-DATASET-DESIGN.md §2).
+
+    유형은 6개로 고정하고 비교·비율·부정 같은 세부 패턴은 tags.pattern으로 표현한다(§11 R5).
+    tags.views·tags.join_pairs는 저장하지 않고 golden.tags.derive_tags가 gold_sql에서 계산한다.
+    """
     id: str
     type: str = Field(pattern="^(" + "|".join(TYPES) + ")$")
     question: str
@@ -76,6 +91,31 @@ class Task(BaseModel):
     tolerance: float = 0.0
     inject: str | None = None
     expect: Expect
+    # --- v2 (선택) ---
+    version: int = 1
+    split: str | None = Field(default=None, pattern="^(dev|test)$")
+    difficulty: str | None = Field(default=None, pattern="^(easy|medium|hard)$")
+    tags: dict = {}
+    accept_sql: list[str] = []
+    distractor_sql: list[Distractor] = []
+    columns: Columns | None = None
+    top_k: int = Field(default=1, ge=1)
+    ties: str = Field(default="any", pattern="^(any|reject)$")
+    expected_facts: list[dict] = []
+    reference_answer: str | None = None
+    answerable: bool | None = None
+    lineage: dict = {}
+    provenance: dict = {}
+    gold_snapshot: dict = {}
+
+
+V1_FIELDS = ("id", "type", "question", "gold_sql", "compare", "tolerance", "inject", "expect")
+
+
+def _dump(task: Task) -> dict:
+    """v1 레코드는 예전과 같은 모양으로 둔다. 쓰지 않은 v2 필드를 넣으면 selection_key가 괜히 바뀐다."""
+    data = task.model_dump()
+    return {k: v for k, v in data.items() if k in V1_FIELDS or k in task.model_fields_set}
 
 
 def list_tasksets():
@@ -88,7 +128,7 @@ def load_taskset(name: str) -> list[dict]:
     tasks = []
     for line in (TASKSETS / f"{name}.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
-            tasks.append(Task.model_validate_json(line).model_dump())
+            tasks.append(_dump(Task.model_validate_json(line)))
     ids = [t["id"] for t in tasks]
     if len(ids) != len(set(ids)):
         raise ValueError("태스크 id가 겹친다")
