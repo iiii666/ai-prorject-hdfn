@@ -19,6 +19,8 @@ from ..sqlguard import ALLOWED_VIEWS, check
 PREFIX = "__eval_sample_"
 
 # These relations are entirely synthetic, generated locally in the SQL query.
+# Group sizes are deliberately skewed (1:2:3 stores, 3:2:2 products, 2:3:1 campaigns)
+# so ranking questions have a single, deterministic winner instead of a three-way tie.
 FIXTURE = """
 WITH
 __eval_sample_v_stores(id,name) AS (VALUES (1,'더현대 서울'),(2,'압구정본점'),(3,'판교점')),
@@ -30,7 +32,8 @@ __eval_sample_v_customers AS (
     (g-(g/3)*3+1)::bigint AS home_store_id FROM generate_series(1,240) AS g),
 __eval_sample_v_orders AS (
   SELECT g::bigint AS id, ((g-1)-((g-1)/240)*240+1)::bigint AS customer_id,
-    (g-(g/3)*3+1)::bigint AS store_id, CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
+    (CASE g-(g/6)*6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 2 ELSE 3 END)::bigint AS store_id,
+    CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
     TO_CHAR(DATE '2025-01-01' + ((g-1)-((g-1)/365)*365), 'YYYY-MM-DD') AS ordered_at,
     CASE WHEN g-(g/10)*10=0 THEN 'cancelled' ELSE 'completed' END AS status,
     NULL::bigint AS campaign_target_id FROM generate_series(1,1440) AS g),
@@ -38,14 +41,16 @@ __eval_sample_v_payments AS (
   SELECT id, id AS order_id, (10000+(id-(id/5)*5)*2000)::bigint AS amount,
     '카드'::text AS method, ordered_at AS paid_at FROM __eval_sample_v_orders WHERE status='completed'),
 __eval_sample_v_order_items AS (
-  SELECT id, id AS order_id, (id-(id/3)*3+1)::bigint AS product_id, 1::bigint AS quantity,
+  SELECT id, id AS order_id, (CASE id-(id/7)*7 WHEN 0 THEN 1 WHEN 1 THEN 1 WHEN 2 THEN 1
+    WHEN 3 THEN 2 WHEN 4 THEN 2 ELSE 3 END)::bigint AS product_id, 1::bigint AS quantity,
     (10000+(id-(id/5)*5)*2000)::bigint AS unit_price FROM __eval_sample_v_orders),
 __eval_sample_v_campaigns(id,name,channel,start_date,end_date) AS (VALUES
   (1,'샘플 캠페인 A','오프라인','2025-01-01','2025-12-31'),
   (2,'샘플 캠페인 B','모바일 앱','2025-01-01','2025-12-31'),
   (3,'샘플 캠페인 C','오프라인','2025-01-01','2025-12-31')),
 __eval_sample_v_campaign_targets AS (
-  SELECT id, (id-(id/3)*3+1)::bigint AS campaign_id, id AS customer_id,
+  SELECT id, (CASE id-(id/6)*6 WHEN 0 THEN 2 WHEN 1 THEN 2 WHEN 2 THEN 2
+    WHEN 3 THEN 1 WHEN 4 THEN 1 ELSE 3 END)::bigint AS campaign_id, id AS customer_id,
     home_store_id AS store_id, CASE WHEN id-(id/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
     '2025-06-01'::text AS targeted_at FROM __eval_sample_v_customers),
 __eval_sample_v_app_sessions AS (
@@ -55,7 +60,8 @@ __eval_sample_v_app_sessions AS (
     NULL::bigint AS order_id FROM __eval_sample_v_customers),
 __eval_sample_v_budget_daily AS (
   SELECT TO_CHAR(DATE '2025-01-01'+(g-(g/90)*90),'YYYY-MM-DD') AS date,
-    (g-(g/3)*3+1)::bigint AS store_id, CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
+    (CASE g-(g/6)*6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 2 ELSE 3 END)::bigint AS store_id,
+    CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
     '영업'::text AS department, 100000::bigint AS planned, 80000::bigint AS spent,
     120000::bigint AS sales_target FROM generate_series(1,270) AS g),
 __eval_sample_v_campaign_spend AS (

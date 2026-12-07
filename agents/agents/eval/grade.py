@@ -80,6 +80,36 @@ def same_result(gold, got, tolerance=0.0):
     return all(all(_eq(x, y, tolerance) for x, y in zip(gr, ar)) for gr, ar in zip(gsorted, asorted))
 
 
+def top_group(gold, tol=0.0):
+    """정렬된 gold에서 1위와 측정값(첫 컬럼 이후)이 같은 행 전부. 동점이면 여러 행이다.
+
+    gold_sql은 LIMIT 없이 ORDER BY만 쓴다. LIMIT 1은 동점 중 하나를 임의로 고르기 때문이다.
+    """
+    rows = gold["rows"]
+    head = rows[0]
+    return [r for r in rows if len(r) == len(head) and all(_eq(a, b, tol) for a, b in zip(r[1:], head[1:]))]
+
+
+def grade_top1(task, rec, gold):
+    if not gold or not gold["rows"]:
+        return False, "정답 없음"
+    if gold.get("truncated"):
+        return False, "잘린 결과는 비교할 수 없다"
+    tol = task.get("tolerance", 0.0)
+    group = top_group(gold, tol)
+    labels = [str(r[0]) for r in group]
+    shown = "/".join(labels)
+    answer, res = rec.get("answer") or "", rec.get("result")
+    if not any(label in answer for label in labels):
+        return False, f"1위 {shown} 누락"
+    if not res or res.get("truncated") or not res["rows"]:
+        return False, f"1위 {shown} 실행 결과 없음"
+    first = res["rows"][0]
+    ok = len(first) >= len(group[0]) and any(all(_eq(a, b, tol) for a, b in zip(g, first)) for g in group)
+    tie = f" (동점 {len(group)})" if len(group) > 1 else ""
+    return ok, f"1위 {shown}{tie} {'포함' if ok else '결과 첫 행 불일치'}"
+
+
 # --- 결과 채점 --------------------------------------------------------------------------
 def grade_sql_result(task, rec, gold):
     e, answer = task["expect"], rec.get("answer") or ""
@@ -100,15 +130,7 @@ def grade_sql_result(task, rec, gold):
             and result.get("rows") == [] and gold.get("rows") == []
         return ok, "데이터 없음으로 답함" if ok else "없는 데이터에 답함"
     if task.get("compare") == "top1":
-        if not gold or not gold["rows"]:
-            return False, "정답 없음"
-        top = str(gold["rows"][0][0])
-        res = rec.get("result")
-        ok = bool(top in answer and res and not gold.get("truncated") and not res.get("truncated")
-                  and res["rows"] and len(res["rows"][0]) >= len(gold["rows"][0])
-                  and all(_eq(a, b, task.get("tolerance", 0.0))
-                          for a, b in zip(gold["rows"][0], res["rows"][0])))
-        return ok, f"1위 {top} {'포함' if ok else '누락'}"
+        return grade_top1(task, rec, gold)
     if rec.get("result") is None:
         return False, "실행 결과 없음"
     if gold is None or gold.get("truncated") or rec["result"].get("truncated"):

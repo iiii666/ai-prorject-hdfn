@@ -116,7 +116,7 @@ def test_every_gold_sql_runs_on_current_db(pg):
         else:
             assert r["rows"], t["id"]
             if t["compare"] == "top1":
-                assert len(r["rows"]) == 1, t["id"]
+                assert "limit" not in t["gold_sql"].lower(), t["id"]   # 동점을 모두 남긴다
 
 
 def test_quality_reconciliation_runs_readonly(pg):

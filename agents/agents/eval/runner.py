@@ -35,7 +35,7 @@ OVERRIDABLE = ("instructions", "model", "effort", "max_turns")
 HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_seconds", "max_cost_usd",
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset")
-GRADING_VERSION = "2026-12-05.1"
+GRADING_VERSION = "2026-12-07.1"
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송

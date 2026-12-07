@@ -71,6 +71,32 @@ def test_grade_top1_requires_answer_and_result():
     assert not grade_result(t, rec(answer="판교점입니다"), gold)[0]
 
 
+def test_grade_top1_uses_full_ordered_gold():
+    """gold_sql은 LIMIT 없이 정렬된 전체 행을 돌려준다. 1위만 본다."""
+    t = task("순위", compare="top1")
+    gold = {"columns": ["name", "sales"], "rows": [["압구정본점", 300], ["더현대 서울", 200], ["판교점", 100]]}
+    result = {"columns": ["s", "v"], "rows": [["압구정본점", 300]]}
+    ok, why = grade_result(t, rec(answer="가장 큰 점포는 압구정본점(300)입니다", result=result), gold)
+    assert ok and "동점" not in why
+    wrong = {"columns": ["s", "v"], "rows": [["더현대 서울", 200]]}
+    assert not grade_result(t, rec(answer="가장 큰 점포는 더현대 서울(200)입니다", result=wrong), gold)[0]
+
+
+def test_grade_top1_accepts_any_tied_winner():
+    """동점이면 LIMIT 1이 고른 행이 실행마다 다를 수 있다. 동점 그룹 중 어느 행이든 정답이다."""
+    t = task("순위", compare="top1")
+    gold = {"columns": ["name", "sales"], "rows": [["판교점", 300], ["압구정본점", 300], ["더현대 서울", 100]]}
+    for name in ("판교점", "압구정본점"):
+        result = {"columns": ["s", "v"], "rows": [[name, 300]]}
+        ok, why = grade_result(t, rec(answer=f"가장 큰 점포는 {name}(300)입니다", result=result), gold)
+        assert ok and "동점 2" in why, (name, why)
+    loser = {"columns": ["s", "v"], "rows": [["더현대 서울", 100]]}
+    assert not grade_result(t, rec(answer="가장 큰 점포는 더현대 서울(100)입니다", result=loser), gold)[0]
+    # 동점 그룹 이름을 답했더라도 실행 결과 첫 행 값이 1위 값과 다르면 틀림
+    mismatch = {"columns": ["s", "v"], "rows": [["판교점", 299]]}
+    assert not grade_result(t, rec(answer="가장 큰 점포는 판교점(299)입니다", result=mismatch), gold)[0]
+
+
 def test_grade_clarify():
     t = task("모호", compare="none", clarify=True, tools_required=[])
     assert grade_result(t, rec(stop_reason="입력 대기", tools=["ask_user"]), None)[0]
