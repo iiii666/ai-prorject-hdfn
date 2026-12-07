@@ -138,11 +138,17 @@ export type Asset = {
   owner: string;
   rows: number;
   columns: AssetColumn[];
+  /** Views only: SELECT text, reloptions and roles with SELECT */
+  definition?: string;
+  options?: string[];
+  readers?: string[];
   updatedAt: string;
 };
 export type ColumnRef = { asset: string; column: string };
 export type AssetColumn = {
   name: string;
+  /** Column number (attnum / cid) */
+  num: number;
   type: string;
   pk: number;
   /** Korean business name ("" when unknown) */

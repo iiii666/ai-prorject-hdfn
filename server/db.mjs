@@ -137,6 +137,87 @@ export async function transaction(fn) {
     }),
   );
 }
+// Runs statements in one transaction and always rolls it back: shows whether a
+// DDL script applies cleanly, and at which statement it fails, without leaving
+// any change behind. Short lock and statement timeouts keep a shared database
+// from being blocked for long.
+export async function rehearse(statements) {
+  const result = { ok: true, executed: 0, error: null };
+  const record = (index, e) => {
+    result.ok = false;
+    result.error = { index, message: String(e.message || e).slice(0, 400) };
+  };
+  if (fixtureMode) {
+    db.exec("BEGIN");
+    try {
+      for (const [i, s] of statements.entries()) {
+        try {
+          db.exec(s);
+          result.executed++;
+        } catch (e) {
+          record(i, e);
+          break;
+        }
+      }
+    } finally {
+      db.exec("ROLLBACK");
+    }
+    return result;
+  }
+  const c = await db.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query("SET LOCAL lock_timeout = '3s'");
+    await c.query("SET LOCAL statement_timeout = '20s'");
+    for (const [i, s] of statements.entries()) {
+      try {
+        await c.query(s);
+        result.executed++;
+      } catch (e) {
+        record(i, e);
+        break;
+      }
+    }
+  } finally {
+    await c.query("ROLLBACK").catch(() => {});
+    c.release();
+  }
+  return result;
+}
+// Runs statements in one committed transaction: all of them or none. Serialized
+// with the startup DDL on the same advisory lock.
+export async function execute(statements) {
+  if (fixtureMode) {
+    db.exec("BEGIN");
+    try {
+      for (const [i, s] of statements.entries()) {
+        try {
+          db.exec(s);
+        } catch (e) {
+          e.statementIndex = i;
+          throw e;
+        }
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    return;
+  }
+  await withClient(async (c) => {
+    await c.query("SET LOCAL lock_timeout = '5s'");
+    await c.query("SET LOCAL statement_timeout = '60s'");
+    for (const [i, s] of statements.entries()) {
+      try {
+        await c.query(s);
+      } catch (e) {
+        e.statementIndex = i;
+        throw e;
+      }
+    }
+  }, "hyundai-dw:ddl");
+}
 export async function close() {
   if (fixtureMode) db.close();
   else await db.end();
@@ -172,9 +253,23 @@ async function applyDdl(c, statements) {
   const tables = [],
     views = [];
   for (const stmt of statements) {
-    await c.query(stmt);
     const t = /^CREATE TABLE IF NOT EXISTS\s+(\w+)/i.exec(stmt),
       v = /^CREATE OR REPLACE VIEW\s+(\w+)/i.exec(stmt);
+    if (v) {
+      // A view already changed in the database (by an applied schema change:
+      // an added column, a renamed one) cannot be replaced by the original
+      // definition. The database's current definition is kept then.
+      await c.query("SAVEPOINT replace_view");
+      try {
+        await c.query(stmt);
+        await c.query("RELEASE SAVEPOINT replace_view");
+      } catch (e) {
+        await c.query("ROLLBACK TO SAVEPOINT replace_view");
+        const { rows } = await c.query("SELECT to_regclass($1) AS oid", [v[1]]);
+        if (!rows[0].oid) throw e;
+        console.warn(`[DB] 뷰 ${v[1]}는 DB의 현재 정의를 유지합니다(스키마 변경 반영): ${e.message}`);
+      }
+    } else await c.query(stmt);
     if (t) tables.push(t[1]);
     if (v) views.push(v[1]);
   }

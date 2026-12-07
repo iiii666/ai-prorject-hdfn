@@ -1,6 +1,7 @@
 import CustomAnalysis from "./CustomAnalysis";
 import SqlAgent from "./lab/SqlAgent";
 import AgentEval from "./lab/AgentEval";
+import SchemaChanges from "./SchemaChanges";
 import { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
   Check,
   Bot,
   FlaskConical,
+  GitCompare,
 } from "lucide-react";
 import { pageNames, dateAdd } from "./data";
 import type { Page, Filters } from "./data";
@@ -39,6 +41,7 @@ const icons = {
   budget: Wallet,
   catalog: Database,
   lineage: Network,
+  schema: GitCompare,
   settings: SettingsIcon,
   custom: Sparkles,
   sqlagent: Bot,
@@ -58,6 +61,8 @@ const descriptions: Record<Page, string> = {
   budget: "부문별 배정 예산, 집행 내역과 매출 목표를 비교합니다.",
   catalog: "PostgreSQL 테이블과 SQL 뷰의 스키마·행 수를 조회합니다.",
   lineage: "실제 SQL 뷰의 데이터 흐름과 영향 범위를 확인합니다.",
+  schema:
+    "원천 테이블의 구조 변경을 감지하고, AI 에이전트가 하류 영향과 대응안을 제시합니다.",
   custom: "DW 데이터에 질문하고 OpenAI 분석과 매출 시나리오를 확인합니다.",
   settings: "DB에 저장되는 워크스페이스 설정과 데이터 정보를 관리합니다.",
   sqlagent:
@@ -134,9 +139,17 @@ export default function App() {
     revision,
   );
   const catalog = useApi<Catalog>(bootstrap ? "/api/catalog" : null, revision);
+  // Source-table changes waiting for a decision, for the menu badge and the
+  // lineage notice. Refreshed with the DB button and on leaving the page.
+  const schemaChanges = useApi<{ changes: { key: string; asset: string }[] }>(
+    bootstrap ? "/api/schema-changes" : null,
+    revision + (page === "schema" ? 1 : 0),
+  );
+  const pendingChanges = schemaChanges.data?.changes || [];
   const analyticPage = ![
     "catalog",
     "lineage",
+    "schema",
     "settings",
     "custom",
     "sqlagent",
@@ -287,6 +300,11 @@ export default function App() {
                 >
                   <Icon size={18} />
                   <span>{pageNames[p]}</span>
+                  {p === "schema" && pendingChanges.length > 0 && (
+                    <span className="nav-badge" aria-label={`감지된 변경 ${pendingChanges.length}건`}>
+                      {pendingChanges.length}
+                    </span>
+                  )}
                   {page === p && <span className="active-dot" />}
                 </button>
               </div>
@@ -571,13 +589,30 @@ export default function App() {
                   }}
                 />
               ) : (
+                <>
+                {pendingChanges.length > 0 && (
+                  <button className="schema-notice" onClick={() => navigate("schema")}>
+                    원천 테이블 구조 변경 {pendingChanges.length}건이 감지됐습니다(
+                    {[...new Set(pendingChanges.map((c) => c.asset))].join(", ")}). 하류 영향과 대응안 보기 →
+                  </button>
+                )}
                 <LineagePage
                   key={selectedAsset}
                   initial={selectedAsset}
                   data={catalog.data}
                 />
+                </>
               ))
             ))}
+          {page === "schema" && (
+            <SchemaChanges
+              revision={revision}
+              onOpenLineage={(id) => {
+                setSelectedAsset(id);
+                navigate("lineage");
+              }}
+            />
+          )}
           {page === "custom" && <CustomAnalysis bootstrap={bootstrap} />}
           {page === "sqlagent" && <SqlAgent />}
           {page === "agenteval" && <AgentEval />}

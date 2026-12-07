@@ -140,6 +140,33 @@ export function columnReferences(sql, resolve, columnsOf) {
 }
 
 /**
+ * Appends `<alias>.<column>` to the select list of a plain view on `asset`,
+ * for CREATE OR REPLACE VIEW (which may only add columns at the end).
+ * @returns the new SELECT text, or null when the view aggregates, uses
+ *          DISTINCT, does not read `asset`, or cannot be read with certainty
+ */
+export function appendColumn(sql, asset, column, resolve) {
+  const parsed = parseView(sql);
+  if (!parsed) return null;
+  const words = topKeywords(parsed.body);
+  if (words.some((w) => ["GROUP", "HAVING", "DISTINCT", "WINDOW"].includes(w.word)))
+    return null;
+  const rel = parsed.relations.find((r) => resolve(r.name) === asset);
+  if (!rel) return null;
+  const from = words.find((w) => w.word === "FROM");
+  // The name is already taken, or a star picks the column up by itself.
+  if (
+    parsed.items.some((i) => {
+      const ref = COLUMN_REF.exec(i.expr);
+      return (i.alias || ref?.[2]) === column || (ref?.[2] === "*" && (!ref[1] || ref[1] === rel.alias));
+    })
+  )
+    return null;
+  const head = parsed.body.slice(0, from.at).replace(/\s+$/, "");
+  return `${head},\n    ${rel.alias}.${column}\n   ${parsed.body.slice(from.at)}`;
+}
+
+/**
  * @param sql      view definition
  * @param resolve  relation name in the view → asset id, or null
  * @param columnsOf asset id → its column names

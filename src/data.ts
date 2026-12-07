@@ -7,6 +7,7 @@ export type Page =
   | "budget"
   | "catalog"
   | "lineage"
+  | "schema"
   | "settings"
   | "custom"
   | "sqlagent"
@@ -23,6 +24,7 @@ export const pageNames: Record<Page, string> = {
   agenteval: "에이전트 평가",
   catalog: "데이터 카탈로그",
   lineage: "데이터 리니지",
+  schema: "스키마 변경 대응",
   settings: "관리자 설정",
 };
 export type Filters = {

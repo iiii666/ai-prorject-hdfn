@@ -13,6 +13,7 @@ const p = spawn(
     "tests/lab-proxy.test.mjs",
     "tests/column-lineage.test.mjs",
     "tests/impact.test.mjs",
+    "tests/schema-change.test.mjs",
   ],
   {
     stdio: "inherit",

@@ -5,6 +5,7 @@ import { investigationApi } from "./investigation-api.mjs";
 import { initializeApps } from "./app-store.mjs";
 import { startAgentScheduler } from "./metric-agents.mjs";
 import { workspaceApi } from "./workspace-api.mjs";
+import { schemaChangeApi, initializeSchemaChanges } from "./schema-change.mjs";
 import { proxyLab, labWriteAllowed, labPrincipal, labSharedReady } from "./lab-proxy.mjs";
 import "./config.mjs";
 import { customAnalysis, customStatus, AnalysisError } from "./custom.mjs";
@@ -104,6 +105,22 @@ export const server = createServer(async (req, res) => {
       } catch (e) {
         if (e instanceof AnalysisError)
           return json(res, { error: e.message }, e.status);
+        throw e;
+      }
+    }
+    if (p === "/api/schema-changes" || p.startsWith("/api/schema-changes/")) {
+      if (!["GET", "HEAD"].includes(req.method)) {
+        const allowedOrigin = process.env.APP_ORIGIN || `http://${req.headers.host}`;
+        if (
+          (req.headers.origin && req.headers.origin !== allowedOrigin) ||
+          req.headers["sec-fetch-site"] === "cross-site"
+        )
+          return json(res, { error: "같은 사이트에서만 변경할 수 있습니다." }, 403);
+      }
+      try {
+        return json(res, await schemaChangeApi(p, req.method, () => body(req)));
+      } catch (e) {
+        if (e instanceof AnalysisError) return json(res, { error: e.message }, e.status);
         throw e;
       }
     }
@@ -308,6 +325,7 @@ try {
   await initialize();
   await initializeApps();
   await initializeInvestigations();
+  await initializeSchemaChanges();
 } catch (e) {
   console.error(
     "PostgreSQL(Supabase) 연결/초기화 실패. .env의 DATABASE_URL(또는 DB_*), 비밀번호, 네트워크/SSL 설정을 확인하세요. 코드:",

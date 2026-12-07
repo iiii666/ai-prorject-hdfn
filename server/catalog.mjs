@@ -15,12 +15,25 @@ async function objects() {
       await all(
         "SELECT name,type,sql FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'",
       )
-    ).map((o) => ({ schema: "", name: o.name, kind: o.type, sql: o.sql || "" }));
+    ).map((o) => ({
+      schema: "",
+      name: o.name,
+      kind: o.type,
+      sql: o.sql || "",
+      options: [],
+      readers: [],
+    }));
+  // options and readers let a dropped view be recreated as it was
+  // (security_invoker, SELECT grants such as the agent lab's reader role).
   return all(
     `SELECT CASE WHEN n.nspname=current_schema() THEN '' ELSE n.nspname END AS schema,
             c.relname AS name,
             CASE WHEN c.relkind IN ('v','m') THEN 'view' ELSE 'table' END AS kind,
-            CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid) ELSE '' END AS sql
+            CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid) ELSE '' END AS sql,
+            COALESCE(c.reloptions, '{}') AS options,
+            ARRAY(SELECT x.grantee::regrole::text FROM aclexplode(c.relacl) x
+                   WHERE x.privilege_type='SELECT' AND x.grantee<>0 AND x.grantee<>c.relowner
+                   ORDER BY 1) AS readers
        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE (n.nspname=current_schema() OR n.nspname='${LAB_SCHEMA}')
         AND c.relkind IN ('r','p','v','m')
@@ -35,14 +48,14 @@ async function columnsByObject(list) {
         await Promise.all(
           list.map(async (o) =>
             (
-              await all("SELECT name,type,pk FROM pragma_table_info(?)", [o.name])
+              await all("SELECT cid AS num,name,type,pk FROM pragma_table_info(?)", [o.name])
             ).map((c) => ({ ...c, schema: "", rel: o.name })),
           ),
         )
       ).flat()
     : await all(
         `SELECT CASE WHEN n.nspname=current_schema() THEN '' ELSE n.nspname END AS schema,
-                c.relname AS rel, a.attname AS name,
+                c.relname AS rel, a.attnum AS num, a.attname AS name,
                 format_type(a.atttypid,a.atttypmod) AS type,
                 CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY(i.indkey)) THEN 1 ELSE 0 END AS pk,
                 col_description(c.oid,a.attnum) AS comment
@@ -55,6 +68,9 @@ async function columnsByObject(list) {
       );
   for (const c of rows)
     out.get(assetId(c.schema, c.rel))?.push({
+      // Column number: kept by PostgreSQL through a rename, so a renamed column
+      // can be told apart from a dropped one plus an added one.
+      num: Number(c.num),
       name: c.name,
       type: c.type || "",
       pk: Number(c.pk) ? 1 : 0,
@@ -282,6 +298,7 @@ export function describeColumns(list, cols, depthById, refs = [], fks = []) {
         labels.set(`${o.id}#${c.name}`, text);
         return {
           name: c.name,
+          num: c.num,
           type: c.type,
           pk: c.pk,
           label: text,
@@ -342,6 +359,9 @@ export async function catalog() {
       owner: m?.owner || "",
       rows: counts.get(o.id) ?? 0,
       columns: columnLineage.get(o.id),
+      ...(o.kind === "view"
+        ? { definition: o.sql || "", options: o.options || [], readers: o.readers || [] }
+        : {}),
       updatedAt: seed.created_at,
     };
   });
