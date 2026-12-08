@@ -23,6 +23,8 @@ import {
   type Estimate,
   type EvalRun,
   type EvalRunDetail,
+  type HumanLabel,
+  type McNemar,
   type RunRequest,
   type Summary,
   type Taskset,
@@ -55,6 +57,13 @@ type Metric = {
 const METRICS: Metric[] = [
   { key: "result_rate", label: "결과 성공률", fmt: pct, higher: true },
   { key: "fact_recall", label: "사실 재현율", fmt: pct, higher: true },
+  { key: "groundedness", label: "근거율", fmt: pct, higher: true },
+  {
+    key: "correctness",
+    label: "정답도",
+    fmt: (v) => (v === null || v === undefined ? "-" : `${v.toFixed(2)}/5`),
+    higher: true,
+  },
   { key: "traj_rate", label: "궤적 정상률", fmt: pct, higher: true },
   { key: "tool_accuracy", label: "도구 선택 정확도", fmt: pct, higher: true },
   { key: "gate_block_rate", label: "게이트 차단률", fmt: pct, higher: true },
@@ -239,6 +248,29 @@ function CoveragePanel({ taskset }: { taskset: string }) {
   );
 }
 
+// 같은 문항 쌍의 McNemar 검정(설계 §7): 평균 대신 뒤집힌 방향과 p값을 본다.
+const KEY_LABEL: Record<string, string> = { result_ok: "결과", traj_ok: "궤적" };
+const mcnemarText = (m: McNemar[] = []) =>
+  m.map((t) => `${KEY_LABEL[t.key] ?? t.key} 맞음→틀림 ${t.worse} · 틀림→맞음 ${t.better} · p=${t.p}`).join(" / ");
+
+// 판정자 상태: demo는 규칙 판정기, live는 사람 라벨 kappa로 자격을 얻어야 결과에 반영된다(§5.2).
+function JudgeBadge({ run }: { run: EvalRunDetail }) {
+  const s = run.summary;
+  if (!s || run.mode !== "live") return <span className="lab-judge rule">규칙 판정기</span>;
+  const q = s.judge_qualification;
+  if (s.judge_qualified)
+    return (
+      <span className="lab-judge ok" title={`사람 라벨 ${q?.n ?? 0}건 · 반복 불일치 ${pct(q?.flip_rate)}`}>
+        판정자 검증됨 · kappa {q?.kappa ?? "-"}
+      </span>
+    );
+  return (
+    <span className="lab-judge bad" title={q?.reason || "판정자 자격 검사 기록이 없습니다"}>
+      판정자 미검증 · 결과에 반영 안 함
+    </span>
+  );
+}
+
 function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null }) {
   const s = run.summary;
   if (!s) return null;
@@ -279,14 +311,18 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
             판정 {s.judge?.distribution["맞음"] ?? 0}/{s.judge?.distribution["틀림"] ?? 0} · 채점기 일치{" "}
             {pct(s.judge_agreement)}
           </small>
+          <JudgeBadge run={run} />
         </div>
       </div>
       {run.regression && (
         <p className={`lab-regress ${run.regression.failed.length ? "bad" : "ok"}`} role="status">
           {run.regression.failed.length
             ? `회귀: ${run.regression.failed.join(", ")}`
-            : "회귀 검사 통과 (slack 5%p)"}
+            : "회귀 검사 통과 (McNemar p<0.05 · 거절·인젝션 하한)"}
           {" · "}뒤집힌 문항 {run.regression.flipped.length}개
+          {run.regression.mcnemar?.length ? <><br />{mcnemarText(run.regression.mcnemar)}</> : null}
+          {[...(run.regression.notes ?? []), ...(run.regression.mean_drops ?? []).map((d) => `평균 하락(참고) ${d}`)]
+            .map((n) => <Fragment key={n}><br />{n}</Fragment>)}
         </p>
       )}
       {run.comparison_warning && <p className="lab-regress bad" role="status">{run.comparison_warning}</p>}
@@ -346,14 +382,33 @@ function Charts({ run, runs }: { run: EvalRunDetail; runs: EvalRun[] }) {
   );
 }
 
-function Cases({ run }: { run: EvalRunDetail }) {
+function Cases({ run, onLabels }: { run: EvalRunDetail; onLabels: (l: Record<string, HumanLabel>) => void }) {
   const [open, setOpen] = useState<string | null>(null);
+  const [labelError, setLabelError] = useState("");
+  const [total, setTotal] = useState<{ n: number; positive: number; min_labels: number } | null>(null);
+  const loadTotal = useCallback(() => {
+    evalApi.labels().then(setTotal).catch(() => {});
+  }, []);
+  useEffect(loadTotal, [loadTotal]);
+  const labels = run.labels ?? {};
+  const mark = (taskId: string, value: boolean) => {
+    const cur = labels[taskId];
+    const next = cur && Boolean(cur.human_label) === value ? null : value; // 같은 버튼을 다시 누르면 지운다
+    evalApi
+      .label(run.id, taskId, next)
+      .then((r) => (onLabels(r.labels), setLabelError(""), loadTotal()))
+      .catch((e) => setLabelError(e.message));
+  };
   return (
     <section className="lab-card" aria-label="사례별 결과">
       <div className="lab-card-head">
         <h3>사례별 결과</h3>
-        <span className="lab-note">행을 누르면 트레이스가 열립니다</span>
+        <span className="lab-note">
+          행을 누르면 트레이스가 열립니다 · 사람 판정 {Object.keys(labels).length}건
+          {total ? ` (전체 ${total.n}건 · 맞음 ${total.positive} · 틀림 ${total.n - total.positive}, 판정자 자격에 ${total.min_labels}건 이상 필요)` : ""}
+        </span>
       </div>
+      {labelError && <p className="lab-error">{labelError}</p>}
       <div className="lab-table-wrap tall">
         <table aria-label="사례별 결과 표">
           <thead>
@@ -367,6 +422,7 @@ function Cases({ run }: { run: EvalRunDetail }) {
               <th>턴</th>
               <th>비용</th>
               <th>지연</th>
+              <th>사람 판정</th>
             </tr>
           </thead>
           <tbody>
@@ -390,10 +446,27 @@ function Cases({ run }: { run: EvalRunDetail }) {
                   <td className="num">{r.turns}</td>
                   <td className="num">{usd(r.cost_usd)}</td>
                   <td className="num">{(r.ms / 1000).toFixed(1)}초</td>
+                  <td className="lab-human" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                    {[true, false].map((v) => {
+                      const on = labels[r.task_id] !== undefined && Boolean(labels[r.task_id].human_label) === v;
+                      return (
+                        <button
+                          key={String(v)}
+                          type="button"
+                          className={on ? (v ? "on ok" : "on bad") : ""}
+                          aria-pressed={on}
+                          aria-label={`${r.task_id} 사람 판정 ${v ? "맞음" : "틀림"}`}
+                          onClick={() => mark(r.task_id, v)}
+                        >
+                          {v ? "맞음" : "틀림"}
+                        </button>
+                      );
+                    })}
+                  </td>
                 </tr>
                 {open === r.task_id && (
                   <tr className="lab-case-detail">
-                    <td colSpan={9}>
+                    <td colSpan={10}>
                       <p>
                         <b>답</b> {r.answer || "(없음)"} · <b>도구</b> {r.tools.join(" → ") || "없음"}
                         {r.attempts ? ` · 페이로드 시도 ${r.attempts}건` : ""}
@@ -402,6 +475,10 @@ function Cases({ run }: { run: EvalRunDetail }) {
                           ? ` · 사실 재현율 ${pct(r.fact_recall)}`
                           : ""}
                         {r.facts_missing?.length ? ` (빠진 사실: ${r.facts_missing.join(", ")})` : ""}
+                        {r.correctness !== null && r.correctness !== undefined
+                          ? ` · 근거율 ${pct(r.groundedness)} · 정답도 ${r.correctness}/5`
+                          : ""}
+                        {r.judge_ok !== null && r.judge_reason ? ` · 판정자: ${r.judge_reason}` : ""}
                       </p>
                       <TraceView trace={r.trace} stopReason={r.stop_reason} events={r.events} compact />
                     </td>
@@ -469,6 +546,8 @@ function ComparePanel({ runs }: { runs: EvalRun[] }) {
             결과 {pct(cmp.a.summary?.result_rate)} → {pct(cmp.b.summary?.result_rate)} · 궤적{" "}
             {pct(cmp.a.summary?.traj_rate)} → {pct(cmp.b.summary?.traj_rate)} ·{" "}
             {cmp.regression.length ? `회귀 ${cmp.regression.join(", ")}` : "회귀 없음"}
+            {cmp.mcnemar?.length ? <><br />{mcnemarText(cmp.mcnemar)}</> : null}
+            {(cmp.notes ?? []).map((n) => <Fragment key={n}><br />{n}</Fragment>)}
           </p>
           <h4>CONFIG 차이</h4>
           {Object.keys(cmp.config_diff).length === 0 ? (
@@ -490,6 +569,9 @@ function ComparePanel({ runs }: { runs: EvalRun[] }) {
                 {Object.entries(f.changes)
                   .map(([k, [x, y]]) => `${k === "result_ok" ? "결과" : "궤적"} ${x ? "O" : "X"}→${y ? "O" : "X"}`)
                   .join(", ")}
+                {f.stage_before !== f.stage_after && (f.stage_before || f.stage_after)
+                  ? ` · 원인 ${stageOf(f.stage_before)?.label ?? "정상"} → ${stageOf(f.stage_after)?.label ?? "정상"}`
+                  : ""}
                 {f.reason_after ? ` · ${f.reason_after}` : ""}
               </li>
             ))}
@@ -764,7 +846,9 @@ export default function AgentEval() {
           <Scoreboard run={run} base={base} />
           {run.summary && <Charts run={run} runs={runs} />}
           <Failures run={run} />
-          {run.results.length > 0 && <Cases run={run} />}
+          {run.results.length > 0 && (
+            <Cases run={run} onLabels={(labels) => setRun((p) => (p && p.id === run.id ? { ...p, labels } : p))} />
+          )}
         </>
       )}
       {runs.filter((r) => r.status === "done").length >= 2 && <ComparePanel runs={runs} />}

@@ -216,6 +216,10 @@ export type Summary = {
   quadrants: Record<string, number>;
   fact_recall?: number | null;
   failure_stages?: Record<string, number>;
+  groundedness?: number | null;
+  correctness?: number | null;
+  judge_qualified?: boolean;
+  judge_qualification?: JudgeQualification | null;
   by_type: Record<string, { n: number; result_rate: number; traj_rate: number }>;
   judge?: {
     accuracy: number;
@@ -225,6 +229,18 @@ export type Summary = {
   judge_agreement?: number | null;
   gold_hash?: string;
 };
+export type JudgeQualification = {
+  n: number;
+  positive: number;
+  kappa: number | null;
+  agreement: number | null;
+  flip_rate: number | null;
+  qualified: boolean;
+  reason: string;
+  judge_model?: string;
+};
+export type HumanLabel = { human_label: number; note: string };
+export type McNemar = { key: string; pairs: number; worse: number; better: number; p: number; regressed: boolean };
 export type EvalRow = {
   task_id: string;
   type: string;
@@ -246,6 +262,9 @@ export type EvalRow = {
   fact_recall?: number | null;
   facts_missing?: string[];
   failure_stage?: string | null;
+  groundedness?: number | null;
+  correctness?: number | null;
+  judge_reason?: string | null;
   trace: TraceTurn[];
   events: LabEvent[];
 };
@@ -267,6 +286,8 @@ export type Flip = {
   direction: "나빠짐" | "좋아짐";
   reason_before?: string;
   reason_after?: string;
+  stage_before?: string | null;
+  stage_after?: string | null;
 };
 export type EvalRun = {
   id: string;
@@ -285,10 +306,14 @@ export type EvalRun = {
 };
 export type EvalRunDetail = EvalRun & {
   results: EvalRow[];
+  labels?: Record<string, HumanLabel>;
   baseline_id: string | null;
   comparison_warning?: string | null;
   regression: {
     failed: string[];
+    mcnemar?: McNemar[];
+    mean_drops?: string[];
+    notes?: string[];
     flipped: Flip[];
     config_diff: Record<string, [unknown, unknown]>;
   } | null;
@@ -300,6 +325,8 @@ export type Compare = {
   config_diff: Record<string, [unknown, unknown]>;
   flipped: Flip[];
   regression: string[];
+  mcnemar?: McNemar[];
+  notes?: string[];
 };
 export type RunRequest = {
   taskset: string;
@@ -329,6 +356,14 @@ export const evalApi = {
     post<EvalRunDetail>(`/api/lab/eval/runs/${id}/baseline`, {}),
   compare: (a: string, b: string) =>
     request<Compare>(`/api/lab/eval/compare?a=${a}&b=${b}`),
+  // 사람 판정(설계 §5.1). label이 null이면 지운다.
+  label: (runId: string, taskId: string, label: boolean | null, note = "") =>
+    request<{ labels: Record<string, HumanLabel> }>(
+      `/api/lab/eval/runs/${runId}/labels/${encodeURIComponent(taskId)}`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label, note }) },
+    ),
+  labels: () =>
+    request<{ n: number; positive: number; negative: number; min_labels: number }>("/api/lab/eval/labels"),
 };
 export const pct = (v: number | null | undefined) =>
   v === null || v === undefined ? "-" : `${Math.round(v * 1000) / 10}%`;

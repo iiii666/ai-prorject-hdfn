@@ -706,6 +706,52 @@
   text-overflow: ellipsis;
   color: #6b7f9c;
 }
+.lab-judge {
+  justify-self: start;
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.lab-judge.rule {
+  background: #eef2f8;
+  color: #4f6688;
+}
+.lab-judge.ok {
+  background: #e3f6f2;
+  color: #127c6c;
+}
+.lab-judge.bad {
+  background: #fff1f0;
+  color: #b23c36;
+}
+.lab-human {
+  white-space: nowrap;
+}
+.lab-human button {
+  font-size: 11px;
+  padding: 2px 7px;
+  margin-right: 4px;
+  border: 1px solid #d6dfeb;
+  border-radius: 6px;
+  background: white;
+  color: #4f6688;
+  cursor: pointer;
+}
+.lab-human button.on.ok {
+  background: #e3f6f2;
+  border-color: #8fd3c5;
+  color: #127c6c;
+  font-weight: 700;
+}
+.lab-human button.on.bad {
+  background: #fff1f0;
+  border-color: #efb1ad;
+  color: #b23c36;
+  font-weight: 700;
+}
 .lab-case-detail td {
   white-space: normal;
   background: #fbfcfe;
