@@ -215,9 +215,13 @@ def _decimals(d):
     return max(0, -d.as_tuple().exponent)
 
 
-def _value_in(value, nums):
+def _value_in(value, nums, amounts=()):
     """답변 숫자 a가 정답 값 t와 같거나, a의 자릿수로 t를 반올림한 값이면 있다고 본다.
-    0~1 사이 소수는 백분율(×100) 표기도 인정한다. 답변 숫자에는 부호가 없으므로 절댓값으로 본다."""
+    0~1 사이 소수는 백분율(×100) 표기도 인정한다. 답변 숫자에는 부호가 없으므로 절댓값으로 본다.
+    억·만 단위 표기(amounts)는 출력 게이트와 같은 규칙(policy.amount_matches)으로 본다(R4)."""
+    from ..harness.policy import amount_matches
+    if any(amount_matches(a, value) for a in amounts):
+        return True
     t0 = abs(Decimal(value))
     targets = [t0] + ([t0 * 100] if 0 < abs(t0) < 1 else [])
     for a in nums:
@@ -231,11 +235,12 @@ def fact_recall(facts, answer):
     """(비율, 빠진 사실 설명). 사실이 없으면 (None, [])."""
     if not facts:
         return None, []
-    from ..harness.policy import numbers_in
-    nums = [Decimal(n) for n in numbers_in(answer or "")]
+    from ..harness.policy import amounts_in, numbers_in, strip_amounts
+    nums = [Decimal(n) for n in numbers_in(strip_amounts(answer or ""))]
+    amounts = amounts_in(answer or "")
     missing = []
     for f in facts:
-        if not any(all(lab in (answer or "") for lab in a["labels"]) and all(_value_in(v, nums) for v in a["values"])
+        if not any(all(lab in (answer or "") for lab in a["labels"]) and all(_value_in(v, nums, amounts) for v in a["values"])
                    for a in f["alts"]):
             a = f["alts"][0]
             missing.append(" ".join([*a["labels"], *a["values"]]))

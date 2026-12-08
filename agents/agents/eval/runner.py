@@ -37,7 +37,7 @@ HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_sec
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
-GRADING_VERSION = "2026-12-08.1"   # accept_sql·상위 k·fact_recall·failure_stage (G3)
+GRADING_VERSION = "2026-12-08.2"   # 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송

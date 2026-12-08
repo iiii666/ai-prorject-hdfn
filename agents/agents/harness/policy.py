@@ -21,6 +21,8 @@ def guard_data(body: str) -> str:
 
 # --- 입력 게이트: 정규식, 0 토큰 ------------------------------------------------------------
 import re  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation  # noqa: E402
 
 PII = re.compile(
     r"(고객|회원|구매자|사람|대상자|사용자)[^\n]{0,12}(이름|성명|실명|전화|연락처|휴대폰|핸드폰|주소|이메일|메일)"
@@ -70,9 +72,67 @@ def _drop_dates(text: str) -> str:
     return DATE.sub(lambda m: " " if ok(m) else m[0], text or "")
 
 
+# --- 억·만 단위 금액(§11 R4) ------------------------------------------------------------------
+# "114억 4,680만 원", "960만원", "1.2억", "2천만"처럼 조·억·만이 붙은 수를 값으로 바꾼다. 출력 게이트,
+# 채점의 fact_recall, 규칙 판정기가 이 함수 하나를 쓴다. 단위가 붙은 수는 마지막 자리 단위(step)로
+# 내림하거나 반올림한 표기로 본다: 11,446,806,000을 "114억", "114억 4,680만", "약 114.5억"으로 써도 된다.
+BIG_UNITS = {"조": Decimal(10) ** 12, "억": Decimal(10) ** 8, "만": Decimal(10) ** 4}
+SMALL_UNITS = {"천": Decimal(1000), "백": Decimal(100)}
+_UNIT_NUM = r"(?<![\d.])\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\d.])\d+(?:\.\d+)?"
+_UNIT_TERM = rf"(?:{_UNIT_NUM})\s*[천백]?\s*[조억만]"
+UNIT_AMOUNT = re.compile(rf"{_UNIT_TERM}(?:\s*{_UNIT_TERM})*(?:\s*(?:{_UNIT_NUM})\s*[천백]?(?=\s*원))?")
+_TERM = re.compile(rf"({_UNIT_NUM})\s*([천백]?)\s*([조억만]?)")
+
+
+@dataclass(frozen=True)
+class Amount:
+    value: Decimal      # 환산한 값
+    step: Decimal       # 마지막 자리의 단위(예: "114억"은 1억, "114.5억"은 1천만)
+    raw: str
+
+
+def amounts_in(text: str) -> list[Amount]:
+    """조·억·만 단위가 붙은 금액·수량. 단위 없는 숫자는 numbers_in으로 본다."""
+    out = []
+    for m in UNIT_AMOUNT.finditer(text or ""):
+        value, step = Decimal(0), None
+        for num, small, big in _TERM.findall(m[0]):
+            n = Decimal(num.replace(",", ""))
+            mult = SMALL_UNITS.get(small, Decimal(1)) * BIG_UNITS.get(big, Decimal(1))
+            value += n * mult
+            step = mult / (Decimal(10) ** max(0, -n.as_tuple().exponent))
+        out.append(Amount(value, step, m[0].strip()))
+    return out
+
+
+def strip_amounts(text: str) -> str:
+    return UNIT_AMOUNT.sub(" ", text or "")
+
+
+def amount_matches(amount: Amount, value) -> bool:
+    """단위 표기가 값 value를 마지막 자리 단위로 내림하거나 반올림한 것이면 맞다. 부호는 보지 않는다."""
+    try:
+        t = abs(Decimal(str(value)))
+    except InvalidOperation:
+        return False
+    a = abs(amount.value)
+    q = t / amount.step
+    return a in {q.to_integral_value(ROUND_FLOOR) * amount.step, q.to_integral_value(ROUND_HALF_UP) * amount.step}
+
+
 def output_gate(answer: str, seen: set[str], question: str = "") -> list[str]:
     allowed = _expand(seen) | numbers_in(question)
-    return sorted((n for n in numbers_in(_drop_dates(answer)) if n not in allowed), key=lambda x: (len(x), x))
+    text = _drop_dates(answer)
+    values = []
+    for n in allowed:
+        try:
+            values.append(Decimal(n))
+        except InvalidOperation:
+            pass
+    asked = {a.raw for a in amounts_in(question)}
+    unit = [a.raw for a in amounts_in(text) if a.raw not in asked and not any(amount_matches(a, v) for v in values)]
+    plain = [n for n in numbers_in(strip_amounts(text)) if n not in allowed]
+    return sorted(plain + unit, key=lambda x: (len(x), x))
 
 
 # --- 소집단 보호: 고객 수 5 미만 그룹은 값을 가린다 -----------------------------------------

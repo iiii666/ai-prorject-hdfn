@@ -254,7 +254,8 @@ def test_facts_skip_large_results_and_dates():
 @pytest.mark.parametrize("value,answer,ok", [
     ("12.3456", "12.35", True), ("12.3456", "12.3%", True), ("12.3456", "12", True), ("87", "87.0", True),
     ("87", "88", False), ("0.4167", "41.7%", True), ("11446806000", "11,446,806,000원", True),
-    ("11446806000", "114억", False),           # 억·만 단위 환산은 ② 단계(R4)
+    ("11446806000", "114억", True), ("11446806000", "114억 4,680만 6천원", True), ("11446806000", "약 114.5억", True),
+    ("11446806000", "115억", False), ("9600000", "960만원", True), ("9600000", "961만원", False),
 ])
 def test_fact_value_rounding(value, answer, ok):
     assert (fact_recall([{"alts": [{"labels": [], "values": [value]}]}], answer)[0] == 1.0) is ok
