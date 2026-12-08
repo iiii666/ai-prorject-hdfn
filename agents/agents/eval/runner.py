@@ -37,7 +37,7 @@ HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_sec
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
-GRADING_VERSION = "2026-12-08.4"   # 백분율 비율 인정·동점은 모두 언급(G5b 사용자 결정). .3: 답변 판정자 groundedness·correctness, 자격 없으면 기록만(G5). .2: 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
+GRADING_VERSION = "2026-12-08.5"   # 비율 문항의 기대 사실은 비율 값만. .4: 백분율 비율 인정·동점은 모두 언급(G5b 사용자 결정). .3: 답변 판정자 groundedness·correctness, 자격 없으면 기록만(G5). .2: 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송

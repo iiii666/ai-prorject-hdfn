@@ -205,6 +205,7 @@ def _as_list(gold):
 # --- 기대 사실(expected_facts)과 fact_recall ---------------------------------------------
 FACT_ROWS = 5            # 이보다 행이 많은 결과는 표 일치(sql_ok)로만 본다(§11 R7)
 DATE_LIKE = re.compile(r"^\d{4}-\d{2}")
+RATIO_NAME = re.compile(r"ratio|rate|pct|percent|share|비율|율", re.I)
 
 
 def _fact(task, gold, row, values=True):
@@ -215,6 +216,10 @@ def _fact(task, gold, row, values=True):
     vals = []
     if values:
         midx = measure if measure is not None else range(len(row))
+        # 비율을 묻는 문항은 답이 비율만 말해도 된다(분자·분모 금액은 정답 표 비교로 확인한다, G5b 사용자 결정).
+        ratio = [i for i in midx if RATIO_NAME.search(str(gold["columns"][i]))
+                 and _ratio_col([r[i] for r in gold["rows"]])]
+        midx = ratio or midx
         vals = [format(_num(row[i]).normalize(), "f") for i in midx if _num(row[i]) is not None]
     return {"labels": labels, "values": vals}
 

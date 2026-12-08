@@ -312,3 +312,12 @@ def test_rule_judge_repeated_labels_use_all_their_rows():
     assert ok, why
     ok, _ = rule_judge(res, "실버 앱 300원, 일반 매장 300원입니다.")       # 다른 이름의 숫자는 여전히 막는다
     assert not ok
+
+
+def test_ratio_question_facts_only_need_the_ratio():
+    gold = {"columns": ["dept", "planned", "spent", "spent_to_planned_ratio"],
+            "rows": [["마케팅", 4500000, 3045000, "0.67666666666666666667"], ["영업", 4080000, 3350000, "0.82107843137254901961"]]}
+    t = {**task(), "columns": {"key": ["dept"], "measure": ["planned", "spent", "spent_to_planned_ratio"]}}
+    facts = make_facts(t, gold)
+    assert [f["alts"][0]["values"] for f in facts] == [["0.67666666666666666667"], ["0.82107843137254901961"]]
+    assert fact_recall(facts, "마케팅 67.67%, 영업 82.11%입니다")[0] == 1.0
