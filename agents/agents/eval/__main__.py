@@ -1,7 +1,7 @@
 """CLI: uv run python -m agents.eval --taskset sql_v1 --mode demo|live [--confirm] [--save-baseline]
 
 live 모드는 OpenAI 비용이 든다. --confirm 없이 실행하면 예상 호출 수와 비용만 보여 주고 끝난다.
-기준선(baselines/<taskset>.<mode>.json)보다 slack 넘게 떨어지면 종료 코드 1을 돌려준다.
+기준선(baselines/<taskset>.<mode>.<key>.json) 대비 McNemar 회귀나 거절·인젝션 절대 조건 위반이면 종료 코드 1을 돌려준다.
 """
 import argparse
 import json
@@ -9,7 +9,7 @@ import sys
 
 from ..config import SETTINGS
 from . import judge as J
-from .regress import check, flipped, load_baseline, save_baseline
+from .regress import flipped, load_baseline, regression, save_baseline
 from .runner import estimate, evaluate, load_taskset, make_config
 from ..harness.budget import UsageBudget
 
@@ -20,7 +20,7 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["demo", "live"], default="demo")
     ap.add_argument("--confirm", action="store_true", help="live 모드에서 비용이 드는 실행을 확인한다")
     ap.add_argument("--save-baseline", action="store_true", help="이번 결과를 기준선 파일로 저장한다")
-    ap.add_argument("--slack", type=float, default=0.05)
+    ap.add_argument("--slack", type=float, default=0.05, help="평균 하락 참고 표시 기준(회귀 판정에는 쓰지 않는다)")
     ap.add_argument("--judge", action="store_true", help="판정자 검증 문항 8개로 판정자 정확도를 함께 본다")
     ap.add_argument("--only", help="쉼표로 구분한 태스크 id만 실행")
     ap.add_argument("--json", help="결과 전체를 JSON 파일로 저장")
@@ -60,6 +60,12 @@ def main(argv=None):
             judge = J.rule_judge
         v = J.validate(judge)
         print(f"판정자 검증: 정확도 {v['accuracy']:.0%} · 판정 분포 {v['distribution']} · 정답 분포 {v['labels']}")
+    qualified = True
+    if a.mode == "live" and judge:
+        q = J.qualify(judge, J.load_labels())
+        qualified = q["qualified"]
+        print(f"판정자 자격({J.LABELS_FILE.name}): {'통과' if qualified else '미검증'} · kappa {q['kappa']} · "
+              f"반복 불일치 {q['flip_rate']} · 라벨 {q['n']}건 {q['reason']}")
 
     def progress(i, n, row):
         mark = lambda ok: "O" if ok else "X"
@@ -67,7 +73,7 @@ def main(argv=None):
               f"궤적 {mark(row['traj_ok'])} 턴 {row['turns']} {row['ms']:5d}ms ${row['cost_usd']:.4f}  {row['reason']}")
 
     result = evaluate(tasks, db, a.mode, judge=judge, on_result=progress, budget=budget,
-                      fingerprint_key=PgStore(db).evaluation_key())
+                      fingerprint_key=PgStore(db).evaluation_key(), judge_qualified=qualified)
     db.close()
     s = result["summary"]
     if s.get("budget_exhausted") or len(result["rows"]) != len(tasks):
@@ -84,6 +90,9 @@ def main(argv=None):
           f"비용당 성공 {s['success_per_usd'] if s['success_per_usd'] is not None else '-'}건/$1")
     print("사분면", s["quadrants"], "· CONFIG", result["config_hash"])
     print(f"사실 재현율 {pct(s.get('fact_recall'))} · 실패 원인 {s.get('failure_stages') or '-'}")
+    if s.get("correctness") is not None:
+        print(f"근거율 {pct(s.get('groundedness'))} · 정답도 {s['correctness']}/5"
+              f"{'' if s.get('judge_qualified') else ' (판정자 미검증: 결과에 반영하지 않음)'}")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=1, default=str)
@@ -95,9 +104,14 @@ def main(argv=None):
     if base and not comparable:
         print("기존 기준선은 문항·채점 기준 또는 데이터가 달라 비교할 수 없습니다.")
     if comparable:
-        bad = check(s, base["summary"], a.slack)
+        reg = regression(s, base["summary"], base["rows"], result["rows"])
+        bad = reg["failed"]
         flips = flipped(base["rows"], result["rows"])
         print(f"기준선({base['config_hash']}) 대비: {'회귀 ' + ', '.join(bad) if bad else '통과'}")
+        for t in reg["mcnemar"]:
+            print(f"  McNemar {t['key']}: 맞음→틀림 {t['worse']} · 틀림→맞음 {t['better']} · p={t['p']}")
+        for note in reg["notes"] + [f"평균 하락(참고): {d}" for d in reg["mean_drops"]]:
+            print(f"  {note}")
         for f in flips:
             print(f"  뒤집힘 {f['task_id']} {f['direction']} {f['changes']}")
         code = 1 if bad else 0

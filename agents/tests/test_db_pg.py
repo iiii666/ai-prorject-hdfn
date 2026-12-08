@@ -125,3 +125,31 @@ def test_quality_reconciliation_runs_readonly(pg):
     assert set(counts) == {"completed_without_payment", "cancelled_with_payment", "payment_items_differ",
                            "order_target_mismatch", "session_order_mismatch"}
     assert all(isinstance(value, int) and value >= 0 for value in counts.values())
+
+
+def test_eval_labels_round_trip(pg):
+    """사람 판정 라벨(008): 저장·덮어쓰기·사례 결과와 조인·삭제, 다른 사용자에게 보이지 않음."""
+    from agents.auth import Principal, set_principal, reset_principal
+    from agents.store import PgStore
+    pg.migrate()
+    st = PgStore(pg)
+    rid = st.create_run("sql_v1", "demo", {}, "h", {"done": 0, "total": 1})
+    st.add_eval_result(rid, {"task_id": "agg-001", "type": "집계", "question": "q", "answer": "a",
+                             "result_ok": True, "traj_ok": True, "sql_result": {"columns": ["x"], "rows": [[1]]},
+                             "groundedness": 1.0, "correctness": 5})
+    try:
+        st.set_label(rid, "agg-001", True, "n1")
+        st.set_label(rid, "agg-001", False, "n2")
+        got = st.eval_labels(rid)
+        assert got == [{"run_id": str(rid), "task_id": "agg-001", "question": "q", "result": {"columns": ["x"], "rows": [[1]]},
+                        "answer": "a", "human_label": 0, "note": "n2", "labeled_by": got[0]["labeled_by"]}]
+        assert st.eval_results(rid)[0]["correctness"] == 5
+        token = set_principal(Principal("someone-else", "user"))
+        try:
+            assert st.eval_labels() == []
+        finally:
+            reset_principal(token)
+        st.set_label(rid, "agg-001", None)
+        assert st.eval_labels(rid) == []
+    finally:
+        st.delete_run(rid)

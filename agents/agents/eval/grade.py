@@ -329,7 +329,7 @@ def grade_answer(task, rec, gold, distractors=()):
         return out | {"reason": f"답변 불일치: {jwhy}", "failure_stage": "narration_hallucination"}
     facts = task.get("expected_facts") or make_facts(task, matched)
     recall, missing = fact_recall(facts, rec["answer"])
-    out |= {"fact_recall": recall, "facts_missing": missing}
+    out |= {"fact_recall": recall, "facts_missing": missing, "facts": facts}
     if recall is not None and recall < 1:
         return out | {"reason": f"답변에 빠진 사실: {', '.join(missing[:3])}", "failure_stage": "narration_incomplete"}
     return out | {"result_ok": True, "failure_stage": "ok"}
@@ -385,6 +385,11 @@ def _rate(rows, key):
     return sum(bool(r[key]) for r in rows) / len(rows) if rows else None
 
 
+def _mean(rows, key):
+    xs = [r[key] for r in rows if r.get(key) is not None]
+    return round(sum(xs) / len(xs), 4) if xs else None
+
+
 def summarize(rows):
     n = len(rows)
     if not n:
@@ -421,6 +426,8 @@ def summarize(rows):
         "success_per_usd": round(success / cost, 2) if cost > 0 else None,
         "quadrants": q,
         "fact_recall": round(sum(recalls) / len(recalls), 4) if recalls else None,
+        "groundedness": _mean(rows, "groundedness"),
+        "correctness": _mean(rows, "correctness"),
         "failure_stages": dict(stages.most_common()),
         "by_type": by_type,
     }

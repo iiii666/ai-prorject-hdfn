@@ -214,9 +214,15 @@ def draft(client, budget, models, cell, k, schema):
     return batch.drafts[:k]
 
 
+# R19: gpt-5.4-mini는 모호 8문항 중 6개를 자기완결적이라고 판정했고 gpt-5.5는 7개를 걸렀다.
+# 추론 모델이라 출력 한도 400에서는 추론만 하다 끊길 수 있어 늘린다.
+SELF_CONTAINED_MODEL = "gpt-5.5"
+SELF_CONTAINED_MAX_OUT = 1500
+
+
 def self_contained(client, budget, models, question):
     v = _parse(client, budget, models.judge, SELF_CONTAINED_INSTRUCTIONS, f"<질문>\n{question}\n</질문>",
-               SelfContained, max_out=400)
+               SelfContained, max_out=SELF_CONTAINED_MAX_OUT)
     return v.self_contained, v.reason
 
 
@@ -229,7 +235,7 @@ def cross_sql(client, budget, models, question, schema):
 
 # --- 비용 추정 --------------------------------------------------------------------------------
 # 출력 토큰: 후보 1개 약 350(구조화 출력) + 추론. 입력: 스키마·용어집 문맥. 여유율 1.5.
-EST_DRAFT_OUT, EST_JUDGE = 600, (300, 120)
+EST_DRAFT_OUT, EST_JUDGE = 600, (300, 600)   # 자기완결성 판정 출력은 추론 포함(R19)
 EST_MARGIN = 1.5
 
 

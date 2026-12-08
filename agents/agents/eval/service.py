@@ -1,4 +1,5 @@
 """평가 서비스: 예상 비용 안내 → 확인 → 백그라운드 실행(서버당 1건, 중단 가능) → 저장 → 기준선·비교(PLAN §5.4~5.5)."""
+import hashlib
 import threading
 import uuid
 import time
@@ -10,7 +11,7 @@ from ..harness.budget import UsageBudget
 from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 from . import judge as J
-from .regress import check, config_diff, flipped
+from .regress import config_diff, flipped, regression
 from .runner import estimate, evaluate, list_tasksets, load_taskset, make_config, config_hash, selection_key
 
 AUTO_APPROVE = "sqlguard 통과 읽기 쿼리만 자동 승인(D7) — 사람 승인 단계를 대신한다"
@@ -22,6 +23,7 @@ class EvalService:
         self.lock, self.threads, self.stops = threading.Lock(), {}, {}
         self.step_gate = step_gate      # 테스트용: 첫 문항 뒤에서 멈춰 진행 중 상태를 보게 한다
         self._client = client
+        self._quals = {}   # (판정자 모델, 지시문 해시, 라벨 해시) -> 자격 결과(§5.2 캐시)
         self.worker_id = str(uuid.uuid4())
         self.store.mark_interrupted_runs()
 
@@ -117,11 +119,15 @@ class EvalService:
 
         try:
             judge = self._judge(mode, budget)
+            # live 판정자는 사람 라벨로 자격을 얻어야 결과에 반영된다. demo 규칙 판정기는 결정적이라 늘 반영한다.
+            qual = self._qualification(judge, stopped) if mode == "live" else None
             result = evaluate(tasks, self.db, mode, overrides, prices=self.settings.prices, client=self._client,
                               judge=judge, on_result=on_result, should_stop=stopped,
                               judge_model=self.settings.lower_model, fingerprint_key=self.store.evaluation_key(),
-                              budget=budget, privacy_window_seconds=self.settings.privacy_window_seconds)
+                              budget=budget, privacy_window_seconds=self.settings.privacy_window_seconds,
+                              judge_qualified=mode != "live" or bool(qual and qual["qualified"]))
             summary = result["summary"]
+            summary["judge_qualification"] = qual
             if not stopped() and not summary.get("budget_exhausted"):
                 validation = J.validate(judge, should_stop=stopped)
                 summary["judge"] = {k: validation[k] for k in ("accuracy", "distribution", "labels")}
@@ -142,6 +148,34 @@ class EvalService:
         except Exception as e:  # 실패도 기록해 화면이 원인을 보여 줄 수 있게 한다
             self.store.update_run(run_id, status="failed", cost_usd=round(budget.used, 6),
                                   error=f"{type(e).__name__}: {e}"[:500], finished=True)
+
+    def _qualification(self, judge, stopped):
+        labels = self.store.eval_labels()
+        key = (self.settings.lower_model, hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
+               J.labels_hash(labels))
+        if key not in self._quals:
+            q = J.qualify(judge, labels, should_stop=stopped) | {"judge_model": self.settings.lower_model}
+            if stopped():
+                return q
+            self._quals[key] = q
+        return self._quals[key]
+
+    # --- 사람 판정 라벨(§5.1) ---------------------------------------------------------------
+    def set_label(self, run_id, task_id, label, note=""):
+        if len(note or "") > 500:
+            raise BadRequest("메모는 500자 이하로 쓴다.")
+        self.store.set_label(run_id, task_id, label, note)
+        return {"labels": self._run_labels(run_id)}
+
+    def _run_labels(self, run_id):
+        return {x["task_id"]: {"human_label": x["human_label"], "note": x["note"]}
+                for x in self.store.eval_labels(run_id)}
+
+    def labels(self):
+        items = self.store.eval_labels()
+        pos = sum(x["human_label"] for x in items)
+        return {"labels": items, "n": len(items), "positive": pos, "negative": len(items) - pos,
+                "min_labels": J.MIN_LABELS, "labels_hash": J.labels_hash(items)}
 
     def cancel(self, run_id):
         run = self.store.get_run(run_id)
@@ -176,17 +210,18 @@ class EvalService:
         results = self.store.eval_results(run_id)
         key = run["config"].get("selection_key")
         base = self.store.baseline_run(run["taskset"], run["mode"], key) if key else None
-        regression = None
+        reg = None
         warning = None
         if base and base["id"] != run_id and run.get("summary") and base.get("summary"):
             if run["summary"].get("gold_hash") != base["summary"].get("gold_hash"):
                 warning = "평가 데이터가 달라 기준선과 비교할 수 없습니다."
             else:
-                regression = {"failed": check(run["summary"], base["summary"]),
-                              "flipped": flipped(self.store.eval_results(base["id"]), results),
+                base_rows = self.store.eval_results(base["id"])
+                reg = {**regression(run["summary"], base["summary"], base_rows, results),
+                              "flipped": flipped(base_rows, results),
                               "config_diff": config_diff(base["config"], run["config"])}
-        return {**run, "results": results, "baseline_id": base["id"] if base else None,
-                "regression": regression, "comparison_warning": warning, "auto_approve": AUTO_APPROVE}
+        return {**run, "results": results, "labels": self._run_labels(run_id), "baseline_id": base["id"] if base else None,
+                "regression": reg, "comparison_warning": warning, "auto_approve": AUTO_APPROVE}
 
     def compare(self, a, b):
         ra, rb = self.store.get_run(a), self.store.get_run(b)
@@ -196,9 +231,11 @@ class EvalService:
                 or ra["config"].get("selection_key") != rb["config"].get("selection_key")
                 or not sa.get("gold_hash") or sa.get("gold_hash") != sb.get("gold_hash")):
             raise BadRequest("평가 문항·판정 기준 또는 데이터가 달라 비교할 수 없다.")
+        rows_a, rows_b = self.store.eval_results(a), self.store.eval_results(b)
+        reg = regression(sb, sa, rows_a, rows_b)
         return {"a": ra, "b": rb, "config_diff": config_diff(ra["config"], rb["config"]),
-                "flipped": flipped(self.store.eval_results(a), self.store.eval_results(b)),
-                "regression": check(rb.get("summary") or {}, ra.get("summary") or {})}
+                "flipped": flipped(rows_a, rows_b), "regression": reg["failed"], "mcnemar": reg["mcnemar"],
+                "notes": reg["notes"]}
 
     def runs(self):
         self.store.mark_interrupted_runs()

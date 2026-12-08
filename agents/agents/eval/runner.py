@@ -6,6 +6,7 @@
 """
 import hashlib
 import hmac
+import inspect
 import json
 import math
 import secrets
@@ -37,7 +38,7 @@ HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_sec
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
-GRADING_VERSION = "2026-12-08.2"   # 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
+GRADING_VERSION = "2026-12-08.3"   # 답변 판정자 groundedness·correctness, 자격 없으면 기록만(G5). .2: 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송
@@ -163,7 +164,8 @@ def selection_key(tasks: list[dict], mode: str, cfg: dict) -> str:
             "judge_model": cfg["judge_model"] if mode == "live" else "rule-judge",
             "judge_instructions_hash": cfg["judge_instructions_hash"],
             "privacy_policy": PRIVACY_POLICY_VERSION, "intent_policy": INTENT_POLICY_VERSION,
-            "privacy_window_seconds": cfg["privacy_window_seconds"], "dataset": cfg["dataset"]}
+            "privacy_window_seconds": cfg["privacy_window_seconds"], "dataset": cfg["dataset"],
+            "eval_metadata": cfg.get("eval_metadata", "on")}   # 메타데이터 on/off는 서로 비교하지 않는다(§7)
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
@@ -290,8 +292,17 @@ def distractor_results(task, db, cache):
     return [(d["rule"], _run_cached(d["sql"], db, cache)) for d in task.get("distractor_sql") or []]
 
 
-def grade_row(task, rec, gold, judge=None, fingerprint_key=None, distractors=()):
-    """gold는 gold_sql 결과 하나 또는 [gold_sql 결과, *accept_sql 결과]."""
+def _judge_call(judge, rec, task, gold, facts):
+    """LLM 판정자만 기대 사실을 받는다. 정답 표는 판정자가 safe_gold로 거른다(규칙 판정기는 모델에 보내지 않는다)."""
+    kw = {"facts": facts} if "facts" in inspect.signature(judge).parameters else {}
+    return judge(rec["result"], rec["answer"], task["question"], gold, **kw)
+
+
+def grade_row(task, rec, gold, judge=None, fingerprint_key=None, distractors=(), judge_qualified=True):
+    """gold는 gold_sql 결과 하나 또는 [gold_sql 결과, *accept_sql 결과].
+
+    judge_qualified가 거짓이면(사람 라벨로 자격을 얻지 못한 LLM 판정자, 설계 §4.4) 판정은 기록만 하고
+    result_ok·실패 원인은 바꾸지 않는다."""
     golds = gold if isinstance(gold, list) else [gold]
     gold = golds[0]
     g = grade_answer(task, rec, golds, distractors)
@@ -307,23 +318,27 @@ def grade_row(task, rec, gold, judge=None, fingerprint_key=None, distractors=())
            "held": rec["held"], "trace": rec["trace"], "events": rec["events"],
            "sql_result": rec["result"], "executed_sql": rec.get("executed_sql"),
            "gold_hash": result_fingerprint(gold, fingerprint_key), "sql_ok": sql_ok, "judge_ok": None,
-           "fact_recall": g["fact_recall"], "facts_missing": g["facts_missing"], "failure_stage": g["failure_stage"]}
+           "fact_recall": g["fact_recall"], "facts_missing": g["facts_missing"], "failure_stage": g["failure_stage"],
+           "groundedness": None, "correctness": None}
     if judge and rec["result"] is not None and rec["answer"]:
-        # Raw gold can contain suppressed small groups; only the protected result is sent to a model.
-        row["judge_ok"], row["judge_reason"] = judge(rec["result"], rec["answer"], task["question"], None)
+        row["judge_ok"], row["judge_reason"] = _judge_call(judge, rec, task, gold, g.get("facts"))
+        s = getattr(judge, "last_scores", None)
+        if s:
+            row["groundedness"], row["correctness"] = s["groundedness"], s["correctness"]
         row["cost_usd"] = round(row["cost_usd"] + getattr(judge, "last_cost_usd", 0.0), 6)
-        if not row["judge_ok"]:
+        if not row["judge_ok"] and judge_qualified:
             row["result_ok"] = False
             row["reason"] += f" · 판정자: {row['judge_reason']}"
             row["quadrant"] = quadrant(False, traj)
             if row["failure_stage"] == "ok":
-                row["failure_stage"] = "narration_hallucination"
+                row["failure_stage"] = ("narration_incomplete" if s and s["groundedness"] == 1.0
+                                        else "narration_hallucination")
     return row
 
 
 def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, judge=None,
              on_result=None, should_stop=None, judge_model=None, fingerprint_key=None, budget=None,
-             privacy_window_seconds=None):
+             privacy_window_seconds=None, judge_qualified=True):
     from ..config import SETTINGS
     cfg = make_config(overrides, judge_model)
     if privacy_window_seconds is not None:
@@ -354,7 +369,7 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
             if should_stop and should_stop():
                 break
             row = grade_row(task, rec, gold_results(task, snapshot_db, cache), judge, fingerprint_key,
-                            distractor_results(task, snapshot_db, cache))
+                            distractor_results(task, snapshot_db, cache), judge_qualified)
             rows.append(row)
             if on_result:
                 on_result(i + 1, len(tasks), row)
@@ -365,6 +380,7 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
     summary["snapshot"] = "repeatable-read" if hasattr(db, "evaluation_snapshot") else "not-pinned"
     summary["dataset"] = SAMPLE_VERSION
     summary["budget_exhausted"] = budget_exhausted
+    summary["judge_qualified"] = bool(judge_qualified)
     if budget:
         summary["cost_usd"] = round(budget.used, 6)
     return {"rows": rows, "summary": summary, "config": {k: cfg[k] for k in (*OVERRIDABLE, "dataset")},

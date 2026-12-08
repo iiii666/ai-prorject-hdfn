@@ -30,7 +30,17 @@ def now():
 EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
                "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed",
-               "fact_recall", "facts_missing", "failure_stage")
+               "fact_recall", "facts_missing", "failure_stage", "groundedness", "correctness")
+
+
+def label_row(run_id, task_id, result, label):
+    """judge_labels.jsonl과 같은 형식(설계 §5.1)."""
+    return {"run_id": str(run_id), "task_id": task_id, "question": result.get("question"),
+            "result": result.get("sql_result"), "answer": result.get("answer"),
+            "human_label": int(bool(label["human_label"])), "note": label.get("note") or "",
+            "labeled_by": label["owner_id"]}
+
+
 RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
             "cost_usd", "error", "started_at", "finished_at", "worker_id", "heartbeat_at", "cancel_requested")
 
@@ -39,6 +49,7 @@ class MemoryStore:
     def __init__(self):
         self.sessions, self.results, self.audits, self.saved = {}, {}, [], {}
         self.runs, self.run_results = {}, {}
+        self.labels = {}   # (run_id, task_id) -> 사람 판정
         self._session_locks, self._locks_guard = {}, threading.Lock()
         self._sql_claims = set()
         self._evaluation_key = secrets.token_bytes(32)
@@ -267,6 +278,26 @@ class MemoryStore:
         return next((dict(r) for r in self.runs.values()
                      if r["owner_id"] == current_principal().username and r["is_baseline"] and r["taskset"] == taskset and r["mode"] == mode
                      and r["config"].get("selection_key") == selection_key), None)
+
+    def set_label(self, rid, task_id, label, note=""):
+        """label이 None이면 라벨을 지운다."""
+        self.get_run(rid)
+        if not any(r["task_id"] == task_id for r in self.run_results.get(rid, [])):
+            raise NotFound(task_id)
+        if label is None:
+            self.labels.pop((rid, task_id), None)
+        else:
+            self.labels[(rid, task_id)] = {"human_label": bool(label), "note": note or "",
+                                           "owner_id": current_principal().username}
+
+    def eval_labels(self, rid=None):
+        out = []
+        for (r, t), lab in self.labels.items():
+            if lab["owner_id"] != current_principal().username or (rid and r != rid):
+                continue
+            row = next(x for x in self.run_results[r] if x["task_id"] == t)
+            out.append(label_row(r, t, row, lab))
+        return out
 
     def mark_interrupted_runs(self):
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
@@ -544,8 +575,8 @@ class PgStore:
             "INSERT INTO lab_eval_results(run_id, task_id, type, question, answer, result_ok, traj_ok, reason,"
             " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events,"
             " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed,"
-            " fact_recall, facts_missing, failure_stage)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " fact_recall, facts_missing, failure_stage, groundedness, correctness)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (rid, r["task_id"], r["type"], r["question"], r["answer"], bool(r["result_ok"]), bool(r["traj_ok"]),
              r["reason"], r["stop_reason"], r["quadrant"], r["turns"] or 0, r["tokens"] or 0,
              r["cost_usd"] or 0, r["ms"] or 0, json.dumps(r["tools"] or []), json.dumps(r["held"] or []),
@@ -553,7 +584,8 @@ class PgStore:
              json.dumps(r["events"] or [], ensure_ascii=False, default=str), r["sql_ok"], r["executed_sql"],
              json.dumps(r["sql_result"], ensure_ascii=False, default=str) if r["sql_result"] is not None else None,
              r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0,
-             r["fact_recall"], json.dumps(r["facts_missing"] or [], ensure_ascii=False), r["failure_stage"]))
+             r["fact_recall"], json.dumps(r["facts_missing"] or [], ensure_ascii=False), r["failure_stage"],
+             r["groundedness"], r["correctness"]))
 
     @staticmethod
     def _run(r):
@@ -596,6 +628,31 @@ class PgStore:
                       " AND mode=%s AND config->>'selection_key'=%s AND owner_id=%s LIMIT 1",
                       (taskset, mode, selection_key, current_principal().username))
         return self._run(r) if r else None
+
+    def set_label(self, rid, task_id, label, note=""):
+        self.get_run(rid)
+        if not self.db.query("SELECT 1 FROM lab_eval_results WHERE run_id=%s AND task_id=%s", (rid, task_id)):
+            raise NotFound(task_id)
+        if label is None:
+            self.db.execute("DELETE FROM lab_eval_labels WHERE run_id=%s AND task_id=%s AND owner_id=%s",
+                            (rid, task_id, current_principal().username))
+            return
+        self.db.execute("INSERT INTO lab_eval_labels(run_id, task_id, owner_id, human_label, note)"
+                        " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (run_id, task_id) DO UPDATE"
+                        " SET human_label=EXCLUDED.human_label, note=EXCLUDED.note, labeled_at=now()"
+                        " WHERE lab_eval_labels.owner_id=EXCLUDED.owner_id",
+                        (rid, task_id, current_principal().username, bool(label), note or ""))
+
+    def eval_labels(self, rid=None):
+        rows = self.db.query(
+            "SELECT DISTINCT ON (l.run_id, l.task_id) l.run_id, l.task_id, r.question, r.sql_result, r.answer,"
+            " l.human_label, l.note, l.owner_id FROM lab_eval_labels l"
+            " JOIN lab_eval_results r ON r.run_id=l.run_id AND r.task_id=l.task_id"
+            " WHERE l.owner_id=%s AND (%s::uuid IS NULL OR l.run_id=%s::uuid)"
+            " ORDER BY l.run_id, l.task_id, r.id",
+            (current_principal().username, rid, rid))
+        return [label_row(r[0], r[1], {"question": r[2], "sql_result": r[3], "answer": r[4]},
+                          {"human_label": r[5], "note": r[6], "owner_id": r[7]}) for r in rows]
 
     def mark_interrupted_runs(self):
         self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'"

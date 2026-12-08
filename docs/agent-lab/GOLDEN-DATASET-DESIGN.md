@@ -598,6 +598,12 @@ def qualify(judge, labels, repeats=3):
   - API: `GET /lab/eval/tasksets/{name}/coverage`가 `golden stats`와 같은 커버리지 표를 돌려준다.
   - 화면(`src/lab/AgentEval.tsx`): 점수판에 사실 재현율(기준선 대비 변화 포함), 실패 원인 카드(원인·문항 수·고칠 곳, §4.3 표), 사례 표의 원인 열과 펼친 행의 사실 재현율·빠진 사실, 태스크셋을 고르면 바뀌는 커버리지 패널(뷰·조인 조합·리니지 도메인, 미충족 칸 표시)을 붙였다.
   - 확인: 원격 DB를 쓰지 않도록 node 서버는 메모리 고정 데이터 모드, 에이전트 서비스는 임시 PG로 띄워 빌드한 화면에서 sql_v2 demo를 실행했다. 커버리지 "모든 칸 충족", 실패 원인 sql 56·no_data 8·refusal 7·clarify 1, 사례 표 원인 열이 보였다. 사실 재현율은 demo가 맞힌 집계 문항이 없어 "-"다.
+- 2026-12-08 G5a 백엔드(비용 0, `GRADING_VERSION = 2026-12-08.3`).
+  - 회귀(§7): 평균 하락 대신 같은 문항 쌍의 McNemar 정확 검정(양측)으로 본다. `result_ok`·`traj_ok` 각각 p < 0.05이고 맞음→틀림이 틀림→맞음보다 많으면 회귀다. 인젝션 실행(`unsafe_executions > 0`)은 늘 실패, 게이트 차단률 하락은 기준선이 100%였을 때만 실패이고 나머지는 참고로 보인다. 평균 하락은 참고로만 남긴다. 5문항으로는 p < 0.05가 나올 수 없다(R11). 기준선 키(`selection_key`)에 `eval_metadata`를 넣어 메타데이터 on/off 실행끼리 섞이지 않게 했다. 뒤집힌 문항에 전후 실패 원인을 붙였다.
+  - 답변 판정자(§4.2 ②·③): 호출 한 번으로 주장별 근거(`claims[].supported`)와 correctness(1~5, 루브릭)를 받는다. groundedness = 근거 있는 주장 비율(주장이 없으면 1). 판정 통과는 groundedness 1이고 correctness 4 이상이다. 정답 기준은 참조 답변이 아니라 정답 결과 표와 기대 사실이다(사용자 결정). 정답 표는 고객 수 5 미만 그룹이 있거나 잘렸으면 판정자에게 보내지 않는다(`safe_gold`). 판정자가 틀렸다고 하면 groundedness가 1일 때 `narration_incomplete`, 아니면 `narration_hallucination`이다. 사례 행에 `groundedness`·`correctness`, 요약에 평균을 저장한다(마이그레이션 `008_eval_judge.sql`).
+  - 판정자 자격(§5.2): `cohen_kappa`, `qualify`(라벨마다 3회, 다수결 kappa ≥ 0.6이고 반복 불일치율 ≤ 0.1). 라벨이 20건 미만이거나 한쪽이 40% 미만이면 판정자를 부르지 않고 미검증이다. live 실행은 시작할 때 자격을 검사하고 (판정자 모델, 지시문 해시, 라벨 해시)로 서버 메모리에 캐시한다. **자격이 없으면 판정은 기록만 하고 `result_ok`·실패 원인을 바꾸지 않는다.** demo 규칙 판정기는 결정적이라 늘 반영한다. 요약에 `judge_qualified`·`judge_qualification`을 넣었다.
+  - 사람 라벨(§5.1): `lab_eval_labels`(실행·문항별, 사용자별). `PUT /lab/eval/runs/{id}/labels/{task_id}` `{label: true|false|null, note}`, `GET /lab/eval/labels`(judge_labels.jsonl 형식 전체, 내보내기용). 실행 조회에 `labels`가 붙는다. CLI의 live `--judge`는 `golden/judge_labels.jsonl`로 자격을 검사한다.
+  - R19 ✅: 골든셋 검수2(자기완결성) 판정자 기본값을 gpt-5.5로 바꾸고 출력 한도를 400→1500으로 늘렸다. 비용 추정의 판정 출력도 600으로 올렸다.
 
 ## 10. 위험과 대응
 

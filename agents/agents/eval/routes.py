@@ -7,6 +7,11 @@ from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 
 
+class LabelBody(BaseModel):
+    label: bool | None = None      # None이면 라벨을 지운다
+    note: str = Field(default="", max_length=500)
+
+
 class RunBody(BaseModel):
     taskset: str = Field(min_length=1, max_length=60)
     mode: str = "demo"
@@ -56,6 +61,15 @@ def mount(app: FastAPI, svc, ApiError):
     @app.post("/lab/eval/runs/{run_id}/cancel")
     def cancel(run_id: str):
         return call(svc.cancel, run_id)
+
+    @app.put("/lab/eval/runs/{run_id}/labels/{task_id}")
+    def set_label(run_id: str, task_id: str, body: LabelBody):
+        return call(svc.set_label, run_id, task_id, body.label, body.note)
+
+    @app.get("/lab/eval/labels")
+    def labels():
+        """judge_labels.jsonl 형식의 사람 라벨 전체(내보내기·자격 검사 입력)."""
+        return svc.labels()
 
     @app.get("/lab/eval/compare")
     def compare(a: str, b: str):

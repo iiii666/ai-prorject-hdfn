@@ -108,7 +108,11 @@ def test_baseline_and_regression_and_compare():
     # 더 적은 턴 예산: 결과가 나빠져야 한다(회귀)
     b = start(c, svc, config_overrides={"max_turns": 2})
     assert b["baseline_id"] == a["id"]
-    assert b["regression"]["failed"] and any("result_rate" in x for x in b["regression"]["failed"])
+    # 5문항에서는 한쪽으로 6건 이상 뒤집혀야 McNemar가 유의하므로 회귀로 판정하지 않는다(R11).
+    # 평균 하락은 참고(mean_drops)로 남는다.
+    reg = b["regression"]
+    assert reg["failed"] == [] and any("result_rate" in x for x in reg["mean_drops"])
+    assert reg["mcnemar"][0]["key"] == "result_ok" and reg["mcnemar"][0]["worse"] >= 1
     assert any(f["task_id"] == "agg-001" and f["direction"] == "나빠짐" for f in b["regression"]["flipped"])
     cmp_ = c.get(f"/lab/eval/compare?a={a['id']}&b={b['id']}").json()
     assert cmp_["config_diff"]["max_turns"] == [10, 2]
@@ -134,3 +138,36 @@ def test_interrupted_runs_are_marked_on_startup():
     store.runs[rid]["heartbeat_at"] = "2000-01-01T00:00:00+00:00"
     EvalService(store=store, db=FakeDb(), settings=load_settings({}))
     assert store.get_run(rid)["status"] == "interrupted"
+
+
+def test_human_labels_are_saved_listed_and_cleared():
+    c, svc, _ = client()
+    run = start(c, svc)
+    url = f"/lab/eval/runs/{run['id']}/labels"
+    assert c.put(f"{url}/agg-001", json={"label": True, "note": "맞음"}).json()["labels"] == \
+        {"agg-001": {"human_label": 1, "note": "맞음"}}
+    c.put(f"{url}/rank-001", json={"label": False})
+    assert c.get(f"/lab/eval/runs/{run['id']}").json()["labels"]["rank-001"]["human_label"] == 0
+    got = c.get("/lab/eval/labels").json()
+    assert got["n"] == 2 and got["positive"] == 1 and got["min_labels"] == 20
+    first = next(x for x in got["labels"] if x["task_id"] == "agg-001")
+    assert first["answer"] and first["result"]["columns"] and first["question"]
+    c.put(f"{url}/rank-001", json={"label": None})
+    assert c.get("/lab/eval/labels").json()["n"] == 1
+    assert c.put(f"{url}/nope", json={"label": True}).status_code == 404
+    assert c.put(f"{url}/agg-001", json={"label": True, "note": "x" * 501}).status_code == 400
+
+
+def test_judge_qualification_is_cached_by_labels():
+    _, svc, store = client()
+    calls = []
+
+    def judge(result, answer, question=""):
+        calls.append(answer)
+        return answer == "good", ""
+    labels = [{"run_id": "r", "task_id": f"t{i}", "question": "q", "result": {}, "answer": "good" if i % 2 else "bad",
+               "human_label": i % 2} for i in range(20)]
+    store.eval_labels = lambda rid=None: labels
+    q = svc._qualification(judge, lambda: False)
+    assert q["qualified"] and q["kappa"] == 1.0 and len(calls) == 60
+    assert svc._qualification(judge, lambda: False) is q and len(calls) == 60     # 같은 라벨이면 다시 부르지 않는다

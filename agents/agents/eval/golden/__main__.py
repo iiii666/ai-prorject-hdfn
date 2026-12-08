@@ -59,7 +59,7 @@ def _build(a):
     cells = b.shortfall(existing) if a.more else list(b.CELLS)
     cells = [c for c in cells if not a.cells or c.id in a.cells.split(",")]
     round_no = 1 + max((int(c.id.split("-")[0][1:] or 1) for c in existing), default=0)
-    models = b.Models(writer=a.writer or SETTINGS.default_model, judge=a.judge or SETTINGS.lower_model,
+    models = b.Models(writer=a.writer or SETTINGS.default_model, judge=a.judge or b.SELF_CONTAINED_MODEL,
                       lower=a.lower or SETTINGS.lower_model)
     db = _db()
     try:
