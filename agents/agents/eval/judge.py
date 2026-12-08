@@ -44,16 +44,20 @@ def rule_judge(result, answer, question="", gold=None):
     if not any(str(c) in answer for c in rows[0] if isinstance(c, str)) and not numbers_in(answer):
         return False, "결과의 항목이나 숫자를 언급하지 않음"
     labels = [(str(r[0]), r) for r in rows if r and isinstance(r[0], str) and str(r[0])]
-    named = sorted(((answer.find(label), label, row) for label, row in labels if label in answer),
+    # 같은 이름이 여러 행에 있으면(예: 등급×채널) 그 행들의 숫자를 모두 근거로 본다.
+    by_label = {}
+    for label, row in labels:
+        by_label.setdefault(label, []).append(row)
+    named = sorted(((answer.find(label), label, rows_) for label, rows_ in by_label.items() if label in answer),
                    key=lambda item: item[0])
     if re.search(r"가장|1\s*위|첫\s*번째|first|highest|largest", answer, re.I) and named and labels and named[0][1] != labels[0][0]:
         return False, f"1위 항목이 결과({labels[0]})와 다름"
     # Link each named entity to the values in its own row. This avoids
     # accepting answers that exchange numbers between otherwise valid rows.
-    for i, (start, label, row) in enumerate(named):
+    for i, (start, label, rows_) in enumerate(named):
         end = named[i + 1][0] if i + 1 < len(named) else len(answer)
         segment = answer[start + len(label):end]
-        row_numbers = numbers_in(json.dumps(row, ensure_ascii=False, default=str)) | {str(len(rows)), "1"}
+        row_numbers = numbers_in(json.dumps(rows_, ensure_ascii=False, default=str)) | {str(len(rows)), "1"}
         unsupported = output_gate(segment, row_numbers, question)
         if unsupported:
             return False, f"{label}의 결과에 없는 숫자 {unsupported}"

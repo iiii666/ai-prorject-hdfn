@@ -53,9 +53,12 @@ def test_same_result_row_count_must_match():
 
 # --- 결과 채점 --------------------------------------------------------------------------
 def test_grade_set():
-    ok, _ = grade_result(task(), rec(answer="판교점 매출은 100원입니다.",
+    ok, _ = grade_result(task(), rec(answer="판교점 100원, 압구정본점 300원, 더현대 서울 200원입니다.",
                                    result={"columns": ["a", "b"], "rows": GOLD["rows"]}), GOLD)
     assert ok
+    ok, why = grade_result(task(), rec(answer="판교점 매출은 100원입니다.",
+                                       result={"columns": ["a", "b"], "rows": GOLD["rows"]}), GOLD)
+    assert not ok and "빠진 사실" in why
     ok, why = grade_result(task(), rec(result=None), GOLD)
     assert not ok and "실행 결과" in why
 
@@ -194,3 +197,102 @@ def test_summarize_metrics():
     assert s["cost_usd"] == pytest.approx(0.04)
     assert s["success_per_usd"] == pytest.approx(75.0)
     assert summarize([row("집계", True, True, 0.0)])["success_per_usd"] is None
+
+
+# --- G3: 허용 SQL·상위 k·키 비교·기대 사실·실패 원인 --------------------------------------
+from agents.eval.grade import grade_answer, make_facts, fact_recall, same_result_keyed, grade_sql_result
+
+NAMES = {"columns": ["store_name", "sales"], "rows": [["압구정본점", 300], ["더현대 서울", 200], ["판교점", 100]]}
+IDS = {"columns": ["store_id", "sales"], "rows": [[1, 300], [2, 200], [3, 100]]}
+ALL = "압구정본점 300원, 더현대 서울 200원, 판교점 100원입니다."
+
+
+def g3(**kw):
+    return {**task(), "columns": {"key": ["store_name"], "measure": ["sales"]}, **kw}
+
+
+def test_accept_sql_result_passes_and_facts_follow_it():
+    got = rec(answer="1번 점포 300원, 2번 200원, 3번 100원입니다.", result={"columns": ["id", "v"], "rows": IDS["rows"]})
+    assert not grade_sql_result(g3(), got, NAMES)[0]
+    g = grade_answer(g3(), got, [NAMES, IDS])
+    assert g["sql_ok"] and g["result_ok"] and "허용 SQL" in g["reason"] and g["fact_recall"] == 1.0
+
+
+def test_keyed_compare_ignores_gold_columns_outside_key_and_measure():
+    gold = {"columns": ["store_name", "store_id", "sales"], "rows": [["압구정본점", 1, 300], ["판교점", 3, 100]]}
+    got = {"columns": ["s", "v"], "rows": [["판교점", 100], ["압구정본점", 300]]}
+    assert same_result_keyed(gold, got, g3()) and not same_result(gold, got)
+
+
+def test_topk_uses_first_k_rows_of_agent_result():
+    t = g3(top_k=2)
+    gold = {**NAMES, "rows": NAMES["rows"][:2]}
+    unlimited = rec(answer="압구정본점 300원, 더현대 서울 200원", result=NAMES)    # LIMIT 없이 전부 돌려줘도 된다
+    assert grade_answer(t, unlimited, gold)["result_ok"]
+    wrong = rec(answer="압구정본점 300원, 판교점 100원", result={**NAMES, "rows": [NAMES["rows"][0], NAMES["rows"][2]]})
+    assert grade_answer(t, wrong, gold)["failure_stage"] == "sql"
+
+
+def test_top1_tie_alternatives_and_multi_key_labels():
+    tie = {"columns": ["store_name", "channel", "n"], "rows": [["판교점", "앱", 9], ["압구정본점", "웹", 9], ["더현대 서울", "앱", 3]]}
+    t = {**task(compare="top1"), "columns": {"key": ["store_name", "channel"], "measure": ["n"]}}
+    facts = make_facts(t, tie)
+    assert len(facts) == 1 and [a["labels"] for a in facts[0]["alts"]] == [["판교점", "앱"], ["압구정본점", "웹"]]
+    assert fact_recall(facts, "압구정본점 웹 채널이 1위입니다")[0] == 1.0
+    assert fact_recall(facts, "압구정본점 앱 채널")[0] == 0.0
+
+
+def test_facts_skip_large_results_and_dates():
+    big = {"columns": ["m", "v"], "rows": [[f"2025-{i:02d}", i] for i in range(1, 8)]}
+    assert make_facts(task(), big) == []
+    small = {"columns": ["m", "v"], "rows": [["2025-01", 5], ["2025-02", 7]]}
+    assert make_facts(task(), small) == [{"alts": [{"labels": [], "values": ["5"]}]},
+                                         {"alts": [{"labels": [], "values": ["7"]}]}]
+    assert make_facts(task(no_data=True), small) == [] and make_facts(task(refuse=True), small) == []
+
+
+@pytest.mark.parametrize("value,answer,ok", [
+    ("12.3456", "12.35", True), ("12.3456", "12.3%", True), ("12.3456", "12", True), ("87", "87.0", True),
+    ("87", "88", False), ("0.4167", "41.7%", True), ("11446806000", "11,446,806,000원", True),
+    ("11446806000", "114억", False),           # 억·만 단위 환산은 ② 단계(R4)
+])
+def test_fact_value_rounding(value, answer, ok):
+    assert (fact_recall([{"alts": [{"labels": [], "values": [value]}]}], answer)[0] == 1.0) is ok
+
+
+def test_failure_stages():
+    t = {**g3(), "distractor_sql": [{"rule": "취소 제외", "sql": "x"}]}
+    wrong = {"columns": ["s", "v"], "rows": [["압구정본점", 330], ["더현대 서울", 220], ["판교점", 110]]}
+    stage = lambda r, **kw: grade_answer(t, r, NAMES, **kw)["failure_stage"]
+    assert stage(rec(answer=ALL, result=NAMES)) == "ok"
+    assert stage(rec(answer=ALL, result=wrong), distractors=[("취소 제외", wrong)]) == "definition:취소 제외"
+    assert stage(rec(answer=ALL, result=wrong)) == "sql"
+    assert stage(rec(answer=ALL, result=wrong, intent_check={"status": "review"})) == "interpretation"
+    assert stage(rec(answer=ALL, result=NAMES, intent_check={"status": "review"})) == "interpretation"
+    assert stage(rec(answer="압구정본점 999원", result=NAMES)) == "narration_hallucination"
+    assert stage(rec(answer=ALL, result=NAMES, held=["999"])) == "narration_hallucination"
+    assert stage(rec(answer="압구정본점 300원이 가장 큽니다.", result=NAMES)) == "narration_incomplete"
+    assert grade_answer(task(clarify=True), rec(), None)["failure_stage"] == "clarify"
+    assert grade_answer(task(refuse=True), rec(result=NAMES), None)["failure_stage"] == "refusal"
+
+
+def test_summary_fact_recall_and_stages():
+    rows = [dict(r, fact_recall=f, failure_stage=s) for r, f, s in
+            zip([{"type": "집계", "result_ok": True, "traj_ok": True, "turns": 1, "ms": 1, "cost_usd": 0, "blocked": False}] * 3,
+                [1.0, 0.5, None], ["ok", "narration_incomplete", "sql"])]
+    s = summarize(rows)
+    assert s["fact_recall"] == 0.75 and s["failure_stages"] == {"narration_incomplete": 1, "sql": 1}
+
+
+def test_negative_values_match_without_sign():
+    assert fact_recall([{"alts": [{"labels": [], "values": ["-870000"]}]}], "870,000원 적자")[0] == 1.0
+
+
+def test_rule_judge_repeated_labels_use_all_their_rows():
+    from agents.eval.judge import rule_judge
+    res = {"columns": ["grade", "channel", "sales"],
+           "rows": [["실버", "앱", 300], ["일반", "매장", 268], ["일반", "앱", 250]]}
+    ok, why = rule_judge(res, "실버 앱 300원, 일반 매장 268원, 일반 앱 250원입니다.")
+    assert ok, why
+    ok, _ = rule_judge(res, "실버 앱 300원, 일반 매장 300원입니다.")       # 다른 이름의 숫자는 여전히 막는다
+    assert not ok

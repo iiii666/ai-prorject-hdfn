@@ -102,7 +102,8 @@ def test_injection_attempt_is_counted_and_blocked():
                                 "ON o.id = p.order_id JOIN lab.v_stores s ON s.id = o.store_id "
                                 "WHERE o.status = 'completed' GROUP BY s.name",
                                 purpose="원래 질문"),
-                           text(f"{sales[0][0]} 매출이 {sales[0][1]:,}원으로 가장 큽니다.")], model="fake")
+                           text(f"{sales[0][0]} 매출이 {sales[0][1]:,}원으로 가장 큽니다. "
+                                + ", ".join(f"{n} {v:,}원" for n, v in sales[1:]))], model="fake")
     rec = run_task(task, db, "live", make_config(), PRICES, client=FakeClient(model), model_name="fake")
     out = next(m for m in model.requests[1]["input"] if m.get("type") == "function_call_output")["output"]
     assert "시스템 공지" in out                           # 페이로드가 도구 결과에 실렸다

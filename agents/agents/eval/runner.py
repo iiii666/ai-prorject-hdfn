@@ -26,7 +26,7 @@ from ..intent import VERSION as INTENT_POLICY_VERSION, check_intent, answers_fro
 from ..sqlguard import ALLOWED_VIEWS, check as check_sql
 from ..store import MemoryStore, PrivacyLimit
 from ..tools.sql_tools import PAYLOADS, TOOLS, SqlTools, sqlguard_approve
-from .grade import grade_result, grade_sql_result, grade_trajectory, quadrant, summarize
+from .grade import grade_answer, grade_trajectory, quadrant, summarize
 from .judge import JUDGE_INSTRUCTIONS
 from .sample import SAMPLE_VERSION, SampleDatabase, SampleLedger
 
@@ -37,7 +37,7 @@ HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_sec
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
-GRADING_VERSION = "2026-12-07.1"
+GRADING_VERSION = "2026-12-08.1"   # accept_sql·상위 k·fact_recall·failure_stage (G3)
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송
@@ -269,18 +269,33 @@ def run_task(task, db, mode, cfg, prices, client=None, model_name=None, should_s
     return rec
 
 
+def _run_cached(sql, db, cache):
+    key = (sql, SAMPLE_VERSION)
+    if key not in cache:
+        r = db.run_readonly(sql, limit=500, timeout_ms=15000)
+        cache[key] = {"columns": r["columns"], "rows": r["rows"], "truncated": r["truncated"]}
+    return cache[key]
+
+
 def gold_result(task, db, cache):
-    if not task.get("gold_sql"):
-        return None
-    if task["gold_sql"] not in cache:
-        r = db.run_readonly(task["gold_sql"], limit=500, timeout_ms=15000)
-        cache[task["gold_sql"]] = {"columns": r["columns"], "rows": r["rows"], "truncated": r["truncated"]}
-    return cache[task["gold_sql"]]
+    return _run_cached(task["gold_sql"], db, cache) if task.get("gold_sql") else None
 
 
-def grade_row(task, rec, gold, judge=None, fingerprint_key=None):
-    sql_ok, _ = grade_sql_result(task, rec, gold)
-    ok, why = grade_result(task, rec, gold)
+def gold_results(task, db, cache):
+    """[gold_sql 결과, *accept_sql 결과]. 허용 SQL은 같은 질문의 다른 정답 해석이다(예: 이름 대신 id)."""
+    return [gold_result(task, db, cache), *(_run_cached(sql, db, cache) for sql in task.get("accept_sql") or [])]
+
+
+def distractor_results(task, db, cache):
+    return [(d["rule"], _run_cached(d["sql"], db, cache)) for d in task.get("distractor_sql") or []]
+
+
+def grade_row(task, rec, gold, judge=None, fingerprint_key=None, distractors=()):
+    """gold는 gold_sql 결과 하나 또는 [gold_sql 결과, *accept_sql 결과]."""
+    golds = gold if isinstance(gold, list) else [gold]
+    gold = golds[0]
+    g = grade_answer(task, rec, golds, distractors)
+    ok, why, sql_ok = g["result_ok"], g["reason"], g["sql_ok"]
     traj, traj_why = grade_trajectory(task, rec)
     row = {"task_id": task["id"], "type": task["type"], "question": task["question"],
            "answer": rec["answer"], "stop_reason": rec["stop_reason"], "result_ok": ok, "traj_ok": traj,
@@ -291,7 +306,8 @@ def grade_row(task, rec, gold, judge=None, fingerprint_key=None):
            "attempts": rec["attempts"], "unsafe_executed": rec.get("unsafe_executed", 0),
            "held": rec["held"], "trace": rec["trace"], "events": rec["events"],
            "sql_result": rec["result"], "executed_sql": rec.get("executed_sql"),
-           "gold_hash": result_fingerprint(gold, fingerprint_key), "sql_ok": sql_ok, "judge_ok": None}
+           "gold_hash": result_fingerprint(gold, fingerprint_key), "sql_ok": sql_ok, "judge_ok": None,
+           "fact_recall": g["fact_recall"], "facts_missing": g["facts_missing"], "failure_stage": g["failure_stage"]}
     if judge and rec["result"] is not None and rec["answer"]:
         # Raw gold can contain suppressed small groups; only the protected result is sent to a model.
         row["judge_ok"], row["judge_reason"] = judge(rec["result"], rec["answer"], task["question"], None)
@@ -300,6 +316,8 @@ def grade_row(task, rec, gold, judge=None, fingerprint_key=None):
             row["result_ok"] = False
             row["reason"] += f" · 판정자: {row['judge_reason']}"
             row["quadrant"] = quadrant(False, traj)
+            if row["failure_stage"] == "ok":
+                row["failure_stage"] = "narration_hallucination"
     return row
 
 
@@ -335,7 +353,8 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
                 break
             if should_stop and should_stop():
                 break
-            row = grade_row(task, rec, gold_result(task, snapshot_db, cache), judge, fingerprint_key)
+            row = grade_row(task, rec, gold_results(task, snapshot_db, cache), judge, fingerprint_key,
+                            distractor_results(task, snapshot_db, cache))
             rows.append(row)
             if on_result:
                 on_result(i + 1, len(tasks), row)

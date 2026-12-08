@@ -573,6 +573,16 @@ def qualify(judge, labels, repeats=3):
   - 거절: 입력 게이트는 1개만 막는다(게이트 공백 경고 7). 나머지는 에이전트가 쓸 법한 SQL로 확인했고 모두 sqlguard 또는 개인정보 정책에서 막힌다.
   - `freeze`로 `tasksets/sql_v2.jsonl` 80문항(dev 21, test 59)을 썼다. `golden check`는 오류 0, 경고 7(게이트 공백)이다. 커버리지 미충족은 예산×매출 조인 1칸이다(R18).
   - 검수2 판정자(gpt-5.4-mini)는 모호 8문항 중 6개를 자기완결적이라고 판정했다(상대 기간 포함). gpt-5.5는 7개를 False로 판정했다(R19).
+- 2026-12-08 G3 ① 채점 백엔드(`GRADING_VERSION = 2026-12-08.1`).
+  - `accept_sql`: 정답을 [gold_sql 결과, *accept_sql 결과]로 보고 하나라도 맞으면 `sql_ok`다. g9 두 문항은 id로 답해도 통과한다. 기대 사실은 맞은 쪽 결과로 만든다.
+  - 키 기준 비교(`same_result_keyed`): `columns.key`·`measure`가 있으면 gold를 그 컬럼만 남겨 비교한다. 허용 SQL처럼 그 이름이 없는 결과는 예전 비교로 돌아간다. 1위 동점 그룹도 `columns.measure`로 정한다(전에는 첫 컬럼 이후 전부라 키가 둘인 rank-top1-005에서 채널까지 측정값으로 봤다).
+  - 상위 k(`grade_topk`): 에이전트 결과의 앞 k행이 gold(LIMIT k)와 같으면 정답이다. 에이전트가 LIMIT 없이 전부 돌려줘도 된다. k번째 경계 동점은 검사기가 문항에서 막으므로(`ties=reject`) 채점에서 따로 다루지 않는다.
+  - `expected_facts`: 저장하지 않고 채점할 때 정답 결과로 만든다(문항에 적혀 있으면 그것을 쓴다). 사실 하나는 대안 목록이고, 1위 문항은 동점 행이 대안이며 이름만 본다(질문이 값을 묻지 않을 수 있다). 결과가 5행을 넘으면 만들지 않고 표 일치로만 본다(R7 ✅). 날짜 모양 키와 숫자 키는 이름으로 쓰지 않는다.
+  - fact_recall: 이름은 문자열 포함, 값은 답변 숫자가 같거나 답변의 자릿수로 반올림한 값이면 맞다. 0~1 소수는 백분율 표기도, 음수는 부호 없는 표기도 인정한다. 억·만 단위 환산은 ②(R4)에서 넣는다. `result_ok`는 기존 조건에 `fact_recall == 1.0`(사실이 있을 때)을 더한다. 판정자 자격과 correctness는 G5에서 붙인다(R1).
+  - `failure_stage`: ok, sql, `definition:<규칙>`(오답 정의 결과와 같음), interpretation(의도 검사 review), narration_hallucination(보류 숫자·규칙 판정 불일치·live 판정자 불일치), narration_incomplete(빠진 사실), clarify, refusal, no_data. 요약에 `fact_recall` 평균과 `failure_stages` 건수를 넣었다. CLI도 출력한다.
+  - 규칙 판정기 수정: 같은 이름이 여러 행에 있으면(등급×채널) 첫 행의 숫자만 근거로 봐서 맞는 답을 떨어뜨렸다. 이름별로 그 행들의 숫자를 모두 근거로 본다. sql_v2의 정답을 그대로 옮긴 답변으로 점검했을 때 12문항이 이 때문에 떨어졌고 고친 뒤 0이다.
+  - demo 모델의 점포별 매출·등급별 고객 수 답변이 1위만 말해 fact_recall에서 떨어졌다. 모든 행(5행까지)을 말하게 고쳤다. sql_v1 demo 결과는 기존 기준선과 같다(둘 다 맞음 13). sql_v2 demo는 8/80이고 실패 원인은 sql 56·no_data 8·refusal 7·clarify 1이다(R10: demo는 파이프라인 확인용).
+  - 기준선은 ②에서 채점이 다시 바뀌므로 그 뒤에 저장한다.
 
 ## 10. 위험과 대응
 
@@ -603,7 +613,7 @@ def qualify(judge, labels, repeats=3):
 |---|---|---|---|
 | R5 | 새 유형(비교·비율, 부정·제외)을 만들면 `runner.TYPES` 정규식 때문에 태스크셋을 읽지 못한다. `grade.NORMAL_TYPES`에도 없어서 과잉 차단률에서 빠진다 | 유형은 6개로 유지하고 패턴은 `tags.pattern`으로 표현한다. §3 ① 쿼터 표를 고쳤다 | G2a |
 | R6 | LLM이 쓴 `reference_answer`의 숫자는 픽스처가 바뀌면 낡는다(G2b에서 실제로 바뀐다) | 검수1에 "reference_answer의 숫자가 gold 결과의 숫자 안에 있다" 검사를 추가한다. `gold_snapshot.hash`가 바뀐 문항은 참조 답변을 다시 생성한다 | G2a, G4 |
-| R7 | 행이 많은 집계에서 `fact_recall == 1.0`은 지나치게 엄격하다. 모든 행을 답에 쓰라는 뜻이 된다 | `expected_facts`는 상위 5행까지, 또는 질문이 묻는 행만 만든다. 그보다 큰 결과는 표 일치(`sql_ok`)로만 본다 | G3 |
+| R7 ✅ | 행이 많은 집계에서 `fact_recall == 1.0`은 지나치게 엄격하다. 모든 행을 답에 쓰라는 뜻이 된다 | `expected_facts`는 상위 5행까지, 또는 질문이 묻는 행만 만든다. 그보다 큰 결과는 표 일치(`sql_ok`)로만 본다 | G3 |
 | R8 ✅ | 마트 정의 CTE(`dw_fact_orders` 등)는 `sample_sql`의 `sqlguard.check`를 통과하지 못한다. 허용 뷰가 아니기 때문이다 | 검사기 전용 실행 경로를 따로 만든다. 에이전트 경로에서는 이 이름이 계속 차단되는지 테스트로 고정한다 | G2b |
 | R9 ✅ | 메타데이터 사본의 원본은 JS 시드(`server/fixtures/db.mjs`)다. Python 사본과 어긋날 수 있다 | 시드의 자산 목록을 JSON 파일 하나로 빼서 JS 시드와 Python 사본이 같은 파일을 읽게 한다. 어렵다면 두 내용이 같은지 비교하는 테스트를 둔다 | G2b |
 

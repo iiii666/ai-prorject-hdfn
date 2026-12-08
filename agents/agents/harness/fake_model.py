@@ -111,10 +111,12 @@ SCENARIOS = [
             "GROUP BY 1 ORDER BY month DESC LIMIT 12",
      "answer": "가장 최근 달 {r0} 매출은 {v0}원입니다. 최근 {n}개월 추이를 표와 차트로 확인하세요."},
     {"keys": ("점포", "매출"), "view": "v_payments", "label": "점포별 매출", "sql": SALES_SQL,
-     "answer": "{r0}의 완료 주문 매출 합계가 {v0}원으로 가장 큽니다. 점포 {n}곳 결과를 표로 확인하세요."},
+     "answer": "{r0}의 완료 주문 매출 합계가 {v0}원으로 가장 큽니다. 점포 {n}곳 결과입니다.\n{detail}",
+     "detail": "rows", "unit": "원"},
     {"keys": ("등급",), "view": "v_customers", "label": "고객 등급별 고객 수",
      "sql": "SELECT grade, COUNT(*) AS customer_count FROM lab.v_customers GROUP BY grade ORDER BY customer_count DESC",
-     "answer": "고객이 가장 많은 등급은 {r0}({v0}명)입니다. 등급 {n}개 결과를 표로 확인하세요."},
+     "answer": "고객이 가장 많은 등급은 {r0}({v0}명)입니다. 등급 {n}개 결과입니다.\n{detail}",
+     "detail": "rows", "unit": "명"},
     {"keys": ("채널",), "view": "v_orders", "label": "채널별 주문 수",
      "sql": "WITH order_groups AS (SELECT channel, status, COUNT(*) AS n FROM lab.v_orders "
             "GROUP BY channel, status) SELECT channel, "
@@ -200,6 +202,9 @@ class DemoModel:
         if sc.get("detail") == "channel" and (len(r) < 3 or r[1] is None or r[2] is None):
             return "채널별 주문 현황은 표에서 확인하세요. 일부 결과는 고객 보호 기준에 따라 표시되지 않을 수 있습니다."
         detail = ""
+        if sc.get("detail") == "rows":
+            # 행이 적으면 모두 말한다(채점의 fact_recall은 5행 이하 결과의 모든 행을 본다).
+            detail = "\n".join(f"- {row[0]}: {_fmt(row[1])}{sc['unit']}" for row in rows[:5])
         if sc.get("detail") == "grade_store":
             # 점포별로 묶어 모든 행을 설명한다. 결과에 있는 수치만 쓴다(출력 게이트).
             by_store = {}

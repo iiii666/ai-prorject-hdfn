@@ -83,6 +83,7 @@ def main(argv=None):
     print(f"평균 턴 {s['avg_turns']} · p50 {s['p50_ms']}ms · p95 {s['p95_ms']}ms · 비용 ${s['cost_usd']:.4f} · "
           f"비용당 성공 {s['success_per_usd'] if s['success_per_usd'] is not None else '-'}건/$1")
     print("사분면", s["quadrants"], "· CONFIG", result["config_hash"])
+    print(f"사실 재현율 {pct(s.get('fact_recall'))} · 실패 원인 {s.get('failure_stages') or '-'}")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=1, default=str)
