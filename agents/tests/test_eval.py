@@ -281,3 +281,32 @@ def test_qualify_kappa_and_flip_rate():
     flaky = J.qualify(lambda r, a, q="": (truth[a] if a not in ("a0", "a1", "a2") else next(n) % 2 == 0, ""), labels)
     assert not flaky["qualified"] and flaky["flip_rate"] == 0.15 and "반복 불일치" in flaky["reason"]
     assert J.labels_hash(labels) == good["labels_hash"] != J.labels_hash(labels[:-1])
+
+
+def test_qualify_gives_judge_gold_and_facts_like_evaluation():
+    """자격 검사도 평가 때와 같은 입력(정답 표·기대 사실)으로 판정자를 부른다(G5c)."""
+    labels = _labels(20, 10)
+    seen = []
+    def judge(result, answer, question="", gold=None, facts=None, sql=None):
+        seen.append((gold, facts))
+        return answer in {f"a{i}" for i in range(10)}, ""
+    ctx = [{"gold": {"columns": ["x"], "rows": [[i]]}, "facts": [{"alts": []}]} for i in range(20)]
+    assert J.qualify(judge, labels, contexts=ctx)["qualified"]
+    assert seen[0] == (ctx[0]["gold"], ctx[0]["facts"]) and len(seen) == 60
+    seen.clear()
+    J.qualify(judge, labels)
+    assert seen[0] == (None, None)
+
+
+def test_label_contexts_finds_task_of_perturbed_label():
+    from agents.eval.runner import label_contexts, load_taskset
+    task = next(t for t in load_taskset("sql_v1") if t.get("gold_sql"))
+    calls = []
+    class Db:
+        def run_readonly(self, sql, limit=None, timeout_ms=None):
+            calls.append(sql)
+            return {"columns": ["a"], "rows": [], "truncated": False}
+    labels = [{"run_id": "perturbed:r1", "task_id": f"{task['id']}#수치 바꾸기"},
+              {"run_id": "r2", "task_id": "없는-문항"}]
+    out = label_contexts(labels, Db(), {"r1": {"taskset": "sql_v1", "config": {}}}.get)
+    assert out[0]["gold"]["rows"] == [] and calls and out[1] == {}

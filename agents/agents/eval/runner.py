@@ -287,6 +287,38 @@ def gold_results(task, db, cache):
     return [gold_result(task, db, cache), *(_run_cached(sql, db, cache) for sql in task.get("accept_sql") or [])]
 
 
+def label_contexts(labels, db, run_of, default_taskset=None):
+    """판정자 자격 검사도 평가 때처럼 정답 표와 기대 사실을 판정자에 준다(G5c: 정답 표 없이 검사하면
+    동점·빈 정답을 판정자가 알 수 없어 실제 사용과 다른 판정자를 검사하게 된다).
+
+    run_of(run_id)는 실행 정보(taskset, config) 또는 None. 변조 라벨(run_id 'perturbed:<원래 실행>',
+    task_id '<문항>#<변조>')은 원래 실행의 문항을 쓴다. 문항을 찾지 못하면 정답 없이 판정한다."""
+    from .grade import make_facts
+    tasksets, out, cache = {}, [], {}
+    for x in labels:
+        rid = str(x.get("run_id") or "").removeprefix("perturbed:")
+        try:
+            run = run_of(rid)
+        except Exception:
+            run = None
+        name = (run or {}).get("taskset") or default_taskset
+        meta = ((run or {}).get("config") or {}).get("eval_metadata", "on") == "on"
+        if name and name not in tasksets:
+            try:
+                tasksets[name] = {t["id"]: t for t in load_taskset(name)}
+            except ValueError:
+                tasksets[name] = {}
+        task = tasksets.get(name, {}).get(x["task_id"].split("#")[0])
+        if not task or not task.get("gold_sql"):
+            out.append({})
+            continue
+        ckey = (name, meta)
+        sample = cache.setdefault(ckey, (SampleDatabase(db, metadata=meta), {}))
+        gold = gold_result(task, sample[0], sample[1])
+        out.append({"gold": gold, "facts": task.get("expected_facts") or make_facts(task, gold)})
+    return out
+
+
 def distractor_results(task, db, cache):
     return [(d["rule"], _run_cached(d["sql"], db, cache)) for d in task.get("distractor_sql") or []]
 

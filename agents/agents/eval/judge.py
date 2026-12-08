@@ -21,19 +21,32 @@ from ..config import SETTINGS
 RUBRIC = (
     "5 질문이 묻는 대상·수치·순위를 정답대로 모두 담고 틀린 내용이 없다.\n"
     "4 핵심 수치와 대상은 맞으나 단위·기간 표기 같은 세부 하나가 빠졌다.\n"
-    "3 수치는 맞지만 질문에 직접 답하지 않았다(표만 나열, 1위 미언급 등).\n"
+    "3 수치는 맞지만 질문이 따로 묻는 것(1위, 비교 결과, 여부)을 말하지 않았다. 질문이 항목별 값을 묻는 문항이면 "
+    "항목별 값을 나열한 답이 곧 직접 답이다.\n"
     "2 대상이나 수치 가운데 하나가 틀렸다.\n"
     "1 틀렸거나 무관하다."
 )
 JUDGE_INSTRUCTIONS = (
     "너는 SQL 분석 답변의 검증자다. 질문, 에이전트가 실행한 결과 표, 정답 표(있으면), 답에 꼭 있어야 할 "
     "핵심 사실(있으면), 최종 답을 받는다. 결과 밖의 지식은 쓰지 않는다. 반올림·천 단위 쉼표·억/만 단위 표기 "
-    "차이는 같은 값으로 본다.\n"
+    "차이와 비율의 백분율 표기(0.6833과 68.33%)는 같은 값으로 본다.\n"
     "1) claims: 답의 사실 주장(숫자, 순위, 대상, 기간, 데이터 없음 여부)을 하나씩 나누고, 각 주장이 결과 표로 "
     "확인되면 supported=true, 결과 표에 없거나 어긋나면 false다. 기간·완료 주문·날짜 기준 같은 집계 기준 설명은 "
     "실행 SQL에 그 조건이 있으면 supported=true다.\n"
     "2) correctness: 정답 표와 핵심 사실을 기준으로 아래 루브릭의 점수(1~5)를 매긴다. 정답 표가 없으면 결과 표를 "
-    "정답으로 본다.\n" + RUBRIC
+    "정답으로 본다.\n" + RUBRIC + "\n"
+    # 판정이 반복마다 갈리던 경우(설계 진행 기록 G5c). 답이 아니라 결과 표를 보고 점수를 주던 것을 막는다.
+    "판정 규칙(위 루브릭보다 우선):\n"
+    "- 점수는 최종 답이 말한 내용으로 매긴다. 결과 표가 맞아도 답이 말하지 않은 값은 답한 것으로 보지 않는다.\n"
+    "- 최종 답이 '답변을 실행 결과와 대조하지 못했습니다', '결과 표를 확인하세요', '조건을 확인하고 다시 질문해 "
+    "주세요' 같은 처리 실패 안내뿐이면 claims는 빈 목록, correctness=1이다.\n"
+    "- 정답 표(없으면 결과 표)가 0행이면 데이터가 없다고 말한 답이 정답이다(correctness=5). '조건에 맞는 데이터가 "
+    "없거나 공개할 수 있는 고객 수에 미달했습니다'처럼 둘 중 하나라고 말해도 '데이터 없음' 주장 하나로 보고 "
+    "supported=true다. 0행인데 0원·0건 같은 수치로 답하면 correctness=2다.\n"
+    "- 질문에 없는 집계 기준(기간·완료 주문·채널 등)을 답이 밝힌 것은 감점하지 않는다. 그 기준이 실행 SQL과 "
+    "어긋날 때만 해당 주장을 false로 둔다.\n"
+    "- 가장 큰·작은 항목을 묻는데 정답 표(없으면 결과 표)에서 그 값이 같은 행이 여럿이면 모두 말해야 한다. "
+    "하나만 말하면 correctness=2다."
 )
 
 
@@ -206,10 +219,12 @@ def load_labels(path=LABELS_FILE):
     return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def qualify(judge, labels, repeats=3, should_stop=None):
+def qualify(judge, labels, repeats=3, should_stop=None, contexts=None):
     """사람 라벨로 판정자를 3회 돌려 다수결 판정의 kappa와 반복 불일치율을 본다.
 
-    kappa >= 0.6이고 반복 불일치율 <= 0.1이면 자격이 있다. 라벨이 모자라거나 쏠렸으면 판정자를 부르지 않는다."""
+    kappa >= 0.6이고 반복 불일치율 <= 0.1이면 자격이 있다. 라벨이 모자라거나 쏠렸으면 판정자를 부르지 않는다.
+    contexts는 라벨마다 평가 때 판정자가 받는 {gold, facts}(runner.label_contexts). 없으면 정답 없이 판정한다."""
+    contexts = contexts or [{}] * len(labels)
     n, pos = len(labels), sum(int(x["human_label"]) for x in labels)
     out = {"n": n, "positive": pos, "labels_hash": labels_hash(labels), "kappa": None, "agreement": None,
            "flip_rate": None, "qualified": False, "reason": ""}
@@ -219,10 +234,11 @@ def qualify(judge, labels, repeats=3, should_stop=None):
     runs = []
     for _ in range(repeats):
         run = []
-        for x in labels:
+        for x, ctx in zip(labels, contexts):
             if should_stop and should_stop():
                 return out | {"reason": "자격 검사가 중단됐다"}
-            run.append(bool(call_judge(judge, x["result"], x["answer"], x.get("question") or "", sql=x.get("sql"))[0]))
+            run.append(bool(call_judge(judge, x["result"], x["answer"], x.get("question") or "", ctx.get("gold"),
+                                       facts=ctx.get("facts"), sql=x.get("sql"))[0]))
         runs.append(run)
     cols = list(zip(*runs))
     majority = [sum(c) * 2 > len(c) for c in cols]

@@ -62,7 +62,11 @@ def main(argv=None):
         print(f"판정자 검증: 정확도 {v['accuracy']:.0%} · 판정 분포 {v['distribution']} · 정답 분포 {v['labels']}")
     qualified = True
     if a.mode == "live" and judge:
-        q = J.qualify(judge, J.load_labels())
+        from .runner import label_contexts
+        labels = J.load_labels()
+        with db.evaluation_snapshot() as snap:   # 실행 기록 없이 이번 태스크셋에서 문항을 찾는다
+            contexts = label_contexts(labels, snap, lambda _: None, default_taskset=a.taskset)
+        q = J.qualify(judge, labels, contexts=contexts)
         qualified = q["qualified"]
         print(f"판정자 자격({J.LABELS_FILE.name}): {'통과' if qualified else '미검증'} · kappa {q['kappa']} · "
               f"반복 불일치 {q['flip_rate']} · 라벨 {q['n']}건 {q['reason']}")

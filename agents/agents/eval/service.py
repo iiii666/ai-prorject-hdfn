@@ -12,7 +12,8 @@ from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 from . import judge as J
 from .regress import config_diff, flipped, regression
-from .runner import estimate, evaluate, list_tasksets, load_taskset, make_config, config_hash, selection_key
+from .runner import (estimate, evaluate, label_contexts, list_tasksets, load_taskset, make_config, config_hash,
+                     selection_key)
 
 AUTO_APPROVE = "sqlguard 통과 읽기 쿼리만 자동 승인(D7) — 사람 승인 단계를 대신한다"
 
@@ -155,7 +156,11 @@ class EvalService:
         key =(self.settings.lower_model, hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
                J.labels_hash(labels))
         if key not in self._quals:
-            q = J.qualify(judge, labels, should_stop=stopped) | {"judge_model": self.settings.lower_model}
+            from contextlib import nullcontext
+            ctx = self.db.evaluation_snapshot() if hasattr(self.db, "evaluation_snapshot") else nullcontext(self.db)
+            with ctx as snap:   # 평가 때처럼 정답 표·기대 사실을 판정자에 준다
+                contexts = label_contexts(labels, snap, self.store.get_run)
+            q = J.qualify(judge, labels, should_stop=stopped, contexts=contexts) | {"judge_model": self.settings.lower_model}
             if stopped():
                 return q
             self._quals[key] = q
