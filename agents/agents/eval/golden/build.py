@@ -49,10 +49,14 @@ CELLS = (
     Cell("agg_single", "집계", 8, "뷰 하나만 쓰는 그룹 집계(GROUP BY). 뷰마다 한 문항씩 고르게 쓴다.",
          ("v_customers", "v_products", "v_campaigns", "v_campaign_targets", "v_app_sessions",
           "v_budget_daily", "v_campaign_spend", "v_order_items")),
-    Cell("agg_join", "집계", 8, "뷰 두 개 이상을 조인한 그룹 집계. 지정한 조인 조합을 고르게 쓴다.",
+    Cell("agg_join", "집계", 6, "뷰 두 개 이상을 조인한 그룹 집계. 지정한 조인 조합을 고르게 쓴다.",
          ("v_customers×v_orders", "v_campaign_targets×v_orders(campaign_target_id)",
-          "v_app_sessions×v_orders(order_id)", "v_order_items×v_products", "v_budget_daily×v_orders(store_id)",
-          "v_campaign_spend×v_campaigns")),
+          "v_app_sessions×v_orders(order_id)", "v_order_items×v_products", "v_campaign_spend×v_campaigns")),
+    # 예산과 매출은 행의 단위가 달라(일·점포·채널·부문 vs 주문) 바로 조인하면 값이 부풀어 오른다(R18).
+    Cell("agg_cte", "집계", 2, "예산(v_budget_daily)과 매출을 점포별 또는 채널별로 각각 CTE에서 집계한 뒤 그 키로 이어 "
+         "비교하는 집계. 예: 점포별 매출 목표(sales_target)와 실제 매출, 채널별 예산 집행액(spent)과 매출. "
+         "두 CTE에 같은 기간 조건을 반열린 구간으로 모두 쓴다. 비율을 묻는다면 바깥 SELECT에서 나눈다.",
+         ("v_budget_daily×v_orders(store_id 또는 channel, CTE)",)),
     Cell("agg_long", "집계", 4, "두 범주(예: 채널×상태, 점포×결제수단)별로 행을 나눈 긴 표 집계. "
          "SUM(CASE ...) 같은 조건부 집계로 열을 만들지 말고 GROUP BY에 두 컬럼을 둔다."),
     Cell("agg_period", "집계", 4, "절대 기간(예: '2025년 3월', '2025년 1분기')으로 거른 그룹 집계. "
@@ -393,6 +397,18 @@ def _split(tasks):
     return tasks
 
 
+def _keep_diverse(ok, n):
+    """승인 문항이 쿼터보다 많으면 가장 많이 겹친 조합(focus)에서 id가 가장 늦은 것부터 뺀다.
+    id 순으로 앞에서 자르면 하나뿐인 조합이 빠질 수 있다(R18에서 agg_join을 8→6으로 줄일 때)."""
+    keep = list(ok)
+    while len(keep) > n:
+        counts = Counter(c.focus for c in keep)
+        top = max(counts.values())
+        drop = max((c for c in keep if counts[c.focus] == top), key=lambda c: c.id)
+        keep.remove(drop)
+    return keep
+
+
 def freeze(cands, manual, cells=CELLS) -> tuple[list[dict], dict]:
     """승인된 후보를 칸별 쿼터만큼(id 순) 고르고 사람이 쓴 문항과 합쳐 split을 나눈다."""
     picked, short = [], {}
@@ -401,7 +417,7 @@ def freeze(cands, manual, cells=CELLS) -> tuple[list[dict], dict]:
                     key=lambda c: c.id)
         if len(ok) < cell.n:
             short[cell.id] = cell.n - len(ok)
-        for c in ok[:cell.n]:
+        for c in _keep_diverse(ok, cell.n):
             t = dict(c.task)
             t["id"] = f"{cell.id.replace('_', '-')}-{len([p for p in picked if p['tags']['cell'] == cell.id]) + 1:03d}"
             t["provenance"] = {**t.get("provenance", {}), "candidate": c.id, "reviewed_by": "human",

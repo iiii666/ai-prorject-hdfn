@@ -47,7 +47,9 @@ def test_bad_or_unproven_predicates_require_review(sql):
 def test_multiple_scopes_relative_period_and_unsupported_forms_are_not_verified():
     assert check_intent("지난달 매출", CORRECT)["status"] == "review"
     assert check_intent("5월 매출", CORRECT)["status"] == "review"
-    assert check_intent("2025년 매출", "WITH q AS (" + CORRECT + ") SELECT * FROM q")["status"] == "review"
+    assert check_intent("2025년 매출", "SELECT * FROM (" + CORRECT + ") q")["status"] == "review"
+    assert check_intent("2025년 매출", "WITH q AS (" + CORRECT + ") SELECT * FROM q "
+                        "UNION ALL SELECT * FROM q")["status"] == "review"
     assert check_intent("2025년 매출", CORRECT.replace("2025-01-01", "2024-01-01"))["status"] == "review"
     assert check_intent("2025년 1월부터 3월까지 매출", CORRECT)["status"] == "review"
     assert check_intent("2025년을 제외한 매출", CORRECT)["status"] == "review"
@@ -196,3 +198,27 @@ def test_campaign_attributed_revenue_is_a_checked_revenue_definition():
                 "WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' "
                 "GROUP BY s.store_id")
     assert "매출 정의" in reasons(check_intent("2025년 3월 세션 점포별 매출", sessions))
+
+
+# --- R18: CTE마다 기간을 확인한다 -------------------------------------------------------------
+BUDGET_SALES = """WITH b AS (SELECT store_id, SUM(spent) AS spent FROM lab.v_budget_daily
+  WHERE date >= '2025-03-01' AND date < '2025-04-01' GROUP BY store_id),
+s AS (SELECT o.store_id, SUM(p.amount) AS sales FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id
+  WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' GROUP BY o.store_id)
+SELECT st.name, b.spent, s.sales FROM lab.v_stores st JOIN b ON b.store_id = st.id JOIN s ON s.store_id = st.id"""
+BUDGET_Q = "2025년 3월 점포별 예산 집행액과 완료 주문 매출을 알려줘"
+
+
+def test_cte_query_checks_period_in_every_dated_cte():
+    assert check_intent(BUDGET_Q, BUDGET_SALES)["status"] == "matched"
+    no_budget_period = BUDGET_SALES.replace("WHERE date >= '2025-03-01' AND date < '2025-04-01' ", "")
+    assert reasons(check_intent(BUDGET_Q, no_budget_period)) == {"기간"}
+    wrong_sales_period = BUDGET_SALES.replace("< '2025-04-01' GROUP BY o.store_id", "< '2025-05-01' GROUP BY o.store_id")
+    assert reasons(check_intent(BUDGET_Q, wrong_sales_period)) == {"기간"}
+    assert reasons(check_intent(BUDGET_Q, BUDGET_SALES.replace("o.status = 'completed' AND ", ""))) == {"매출 정의"}
+
+
+def test_cte_query_leaves_store_and_channel_conditions_for_review():
+    q = "2025년 3월 판교점 예산 집행액과 완료 주문 매출을 알려줘"
+    sql = BUDGET_SALES + " WHERE st.name = '판교점'"
+    assert reasons(check_intent(q, sql)) == {"점포"}

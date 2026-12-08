@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-08.2"
+VERSION = "intent-2026-12-08.3"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
@@ -27,6 +27,8 @@ EVENT_DATES = ((re.compile(r"결제일"), {"paid_at"}),
 REVENUE_DIMENSIONS = {"v_stores": ("v_orders", "store_id"), "v_customers": ("v_orders", "customer_id"),
                       "v_campaign_targets": ("v_orders", "campaign_target_id"),
                       "v_campaigns": ("v_campaign_targets", "campaign_id")}
+# Views whose rows are dated events. A query component that reads one must carry the period.
+FACT_VIEWS = {"v_orders", "v_payments", "v_campaign_targets", "v_app_sessions", "v_budget_daily", "v_campaign_spend"}
 CHANNEL_TABLES = {"v_orders", "v_app_sessions", "v_campaign_targets", "v_campaigns", "v_campaign_spend", "v_budget_daily"}
 PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|금년|"
                     r"(?<!\d)20\d{2}(?!\d)|\d+\s*(?:일|주|월|개월|년|분기)|상반기|하반기")
@@ -223,6 +225,29 @@ def _date_bounds(predicates, start, end, sources, question, required_alias=None)
     return any(low == start and high == end for low, high in bounds.values())
 
 
+def _components(tree):
+    """WITH 쿼리를 (select, sources, predicates) 조각으로 나눈다(R18).
+
+    지원하는 모양: 각 CTE 본문이 하위 쿼리 없는 SELECT 하나이고, 바깥 SELECT도 CTE 이름과 뷰만 읽는다.
+    sources에는 실제 뷰만 넣는다(CTE 이름은 뺀다). 그 밖의 모양은 None(확인 필요)이다."""
+    if not isinstance(tree, exp.Select) or not tree.args.get("with_") or list(tree.find_all(exp.SetOperation)):
+        return None
+    ctes = tree.args["with_"].expressions
+    names = {c.alias_or_name.lower() for c in ctes}
+    bodies = [c.this for c in ctes]
+    outer = tree.copy()
+    outer.set("with_", None)
+    parts = []
+    for body in [*bodies, outer]:
+        if not isinstance(body, exp.Select) or len(list(body.find_all(exp.Select))) != 1:
+            return None
+        tables = list(body.find_all(exp.Table))
+        sources = {t.alias_or_name.lower(): t.name.lower() for t in tables if t.name.lower() not in names}
+        where = body.args.get("where")
+        parts.append((body, sources, _mandatory(where.this) if where else []))
+    return parts
+
+
 def check_intent(question, sql, answers=()):
     """Return checked conditions and whether a final answer needs review."""
     reset_period = re.compile(r"전체\s*기간|기간\s*(?:제한\s*없|전체)")
@@ -253,16 +278,28 @@ def check_intent(question, sql, answers=()):
         sources = {t.alias_or_name.lower(): t.name.lower() for t in select.find_all(exp.Table)} if select else {}
         where = select.args.get("where") if select else None
         predicates = _mandatory(where.this) if where else []
+        parts = None if simple else _components(tree)
     except Exception:
-        simple, sources, predicates = False, {}, []
+        simple, sources, predicates, parts = False, {}, [], None
 
     def add(label, ok, reason):
         checks.append({"condition": label, "status": "matched" if ok else "review", "reason": reason if not ok else ""})
 
     revenue_order = (_revenue_order(select, predicates, sources) if revenue and simple
                      and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text) else None)
+    revenue_cte = False
+    if parts and revenue and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text):
+        revenue_cte = any(_revenue_order(sel, preds, srcs) for sel, srcs, preds in parts)
     if period:
-        ok = simple and period[0] == "absolute" and _date_bounds(predicates, period[1], period[2], sources, question, revenue_order)
+        if simple:
+            ok = period[0] == "absolute" and _date_bounds(predicates, period[1], period[2], sources, question, revenue_order)
+        else:
+            # Every CTE (and the outer query) that reads dated events must carry the same period.
+            dated = [(sel, srcs, preds) for sel, srcs, preds in (parts or []) if FACT_VIEWS & set(srcs.values())]
+            ok = bool(dated) and period[0] == "absolute" and all(
+                _date_bounds(preds, period[1], period[2], srcs, question,
+                             _revenue_order(sel, preds, srcs) if revenue else None)
+                for sel, srcs, preds in dated)
         add("기간", ok, "기간의 기준일 또는 SQL 날짜 조건을 자동으로 확인하지 못했습니다.")
     if channels:
         negative = re.search(r"(?:모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외)", channel_text)
@@ -277,7 +314,7 @@ def check_intent(question, sql, answers=()):
               and _store_joined(select, predicates, sources, revenue_order))
         add("점포", ok, "요청한 점포가 실제 조회 조건에 적용됐는지 확인해 주세요.")
     if revenue:
-        ok = bool(revenue_order)
+        ok = bool(revenue_order) or revenue_cte
         add("매출 정의", ok, "완료 주문의 결제 금액 합계와 조인 조건을 확인해 주세요.")
     return {"version": VERSION, "status": "review" if any(c["status"] == "review" for c in checks) else "matched",
             "checks": checks}

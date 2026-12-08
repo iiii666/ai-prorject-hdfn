@@ -197,3 +197,23 @@ def test_same_values_under_other_aliases_are_duplicates():
     db = StubDb({STORES: OK, renamed: (["store", "no"], OK[1])})
     cands, _ = run(FakeClient([d("점포별 번호를 알려줘"), d("점포마다 번호가 뭐야", renamed)]), db)
     assert [c.status for c in cands] == ["ready", "rejected"] and "duplicate_gold" in cands[1].reasons[-1]
+
+
+def test_derive_tags_counts_ctes_joined_through_a_dimension():
+    from agents.eval.golden.tags import derive_tags
+    from test_intent import BUDGET_SALES
+    pairs = derive_tags(BUDGET_SALES)["join_pairs"]
+    assert ["v_budget_daily", "v_orders"] in pairs and ["v_budget_daily", "v_payments"] in pairs
+    # 보통의 별 모양 조인(주문→점포, 고객→점포)은 차원을 거친 조합을 만들지 않는다
+    star = ("SELECT s.name, COUNT(*) AS n FROM lab.v_orders o JOIN lab.v_stores s ON s.id = o.store_id "
+            "JOIN lab.v_customers c ON c.id = o.customer_id GROUP BY s.name")
+    assert derive_tags(star)["join_pairs"] == [["v_customers", "v_orders"], ["v_orders", "v_stores"]]
+
+
+def test_freeze_drops_the_most_repeated_focus_first():
+    from types import SimpleNamespace as C
+    from agents.eval.golden.build import _keep_diverse
+    ok = [C(id="g-1", focus="a"), C(id="g-2", focus="a"), C(id="g-3", focus="a"), C(id="g-4", focus="b"),
+          C(id="g-5", focus="c")]
+    assert [c.id for c in _keep_diverse(ok, 3)] == ["g-1", "g-4", "g-5"]
+    assert _keep_diverse(ok, 9) == ok
