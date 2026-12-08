@@ -98,3 +98,17 @@ def test_instructions_ask_tool_not_text_for_approval():
     text = CONFIG["instructions"]
     assert "전체 기간" in text and "ordered_at" in text
     assert "글로 승인" in text or "텍스트로 승인" in text
+
+
+def test_instructions_ask_period_for_relative_dates():
+    """R15(2026-12-08 결정): 상대 기간은 기준일을 추측하지 않고 되묻는다. 의도 검사도 상대 기간을 항상 '확인 필요'로 본다."""
+    from agents.harness.core import CONFIG
+    from agents.intent import check_intent
+    text = CONFIG["instructions"]
+    assert "마지막 주문일" not in text and "상대 기간" in text and "ask_user로 기간을 묻는다" in text
+    assert "ordered_at >= '2025-11-01' AND ordered_at < '2025-12-01'" in text
+    sql = ("SELECT s.name, SUM(p.amount) FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id "
+           "JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' "
+           "AND o.ordered_at >= '2025-11-01' AND o.ordered_at < '2025-12-01' GROUP BY s.name")
+    assert check_intent("지난달 점포별 매출", sql)["status"] == "review"
+    assert check_intent("지난달 점포별 매출", sql, ["2025년 11월"])["status"] == "matched"   # 되물은 답이 기간을 정한다
