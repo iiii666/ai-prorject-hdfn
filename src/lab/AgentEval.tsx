@@ -23,6 +23,9 @@ import {
   type Estimate,
   type EvalRun,
   type EvalRunDetail,
+  type CaseGold,
+  type CaseTable,
+  type EvalRow,
   type HumanLabel,
   type McNemar,
   type RunRequest,
@@ -382,6 +385,67 @@ function Charts({ run, runs }: { run: EvalRunDetail; runs: EvalRun[] }) {
   );
 }
 
+function MiniTable({ t, label }: { t: CaseTable | null | undefined; label: string }) {
+  if (!t) return <p className="lab-note">없음</p>;
+  if (!t.rows.length) return <p className="lab-note">행 없음 (데이터 없음)</p>;
+  return (
+    <div className="lab-table-wrap lab-mini">
+      <table aria-label={label}>
+        <thead>
+          <tr>{t.columns.map((c) => <th key={String(c)}>{String(c)}</th>)}</tr>
+        </thead>
+        <tbody>
+          {t.rows.slice(0, 20).map((r, i) => (
+            <tr key={i}>
+              {r.map((v, j) => (
+                <td key={j} className={typeof v === "number" ? "num" : ""}>
+                  {typeof v === "number" ? v.toLocaleString("ko-KR") : String(v ?? "")}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {(t.rows.length > 20 || t.truncated) && <p className="lab-note">앞 20행만 표시</p>}
+    </div>
+  );
+}
+
+// 사람 판정 근거: 에이전트가 실행한 SQL과 결과, 같은 합성 샘플에서 돌린 정답 표를 나란히 본다.
+// 평가 데이터는 고정 합성 샘플이라 운영 DB(Supabase)에서 같은 SQL을 돌리면 다른 숫자가 나온다.
+function CaseEvidence({ runId, row }: { runId: string; row: EvalRow }) {
+  const [gold, setGold] = useState<CaseGold | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    evalApi.caseGold(runId, row.task_id).then(setGold).catch((e) => setErr(e.message));
+  }, [runId, row.task_id]);
+  return (
+    <div className="lab-evidence">
+      <p className="lab-note">평가는 고정 합성 샘플 데이터로 실행합니다. 운영 DB 값과 다릅니다.</p>
+      <div className="lab-evidence-grid">
+        <div>
+          <h4>에이전트 결과</h4>
+          <MiniTable t={row.sql_result} label={`${row.task_id} 에이전트 결과`} />
+          <details>
+            <summary>실행 SQL</summary>
+            <pre className="lab-sql">{row.executed_sql || "(실행한 SQL 없음)"}</pre>
+          </details>
+        </div>
+        <div>
+          <h4>정답 표{gold?.masked ? ` · 고객 수 5 미만 ${gold.masked}행 가림` : ""}</h4>
+          {err ? <p className="lab-error">{err}</p> : gold ? <MiniTable t={gold.gold} label={`${row.task_id} 정답 표`} /> : <p className="lab-note">불러오는 중…</p>}
+          {gold?.gold_sql && (
+            <details>
+              <summary>정답 SQL</summary>
+              <pre className="lab-sql">{gold.gold_sql}</pre>
+            </details>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Cases({ run, onLabels }: { run: EvalRunDetail; onLabels: (l: Record<string, HumanLabel>) => void }) {
   const [open, setOpen] = useState<string | null>(null);
   const [labelError, setLabelError] = useState("");
@@ -480,6 +544,7 @@ function Cases({ run, onLabels }: { run: EvalRunDetail; onLabels: (l: Record<str
                           : ""}
                         {r.judge_ok !== null && r.judge_reason ? ` · 판정자: ${r.judge_reason}` : ""}
                       </p>
+                      <CaseEvidence runId={run.id} row={r} />
                       <TraceView trace={r.trace} stopReason={r.stop_reason} events={r.events} compact />
                     </td>
                   </tr>

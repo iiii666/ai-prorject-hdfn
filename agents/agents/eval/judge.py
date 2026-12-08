@@ -5,6 +5,7 @@
 판정자 자체도 참·거짓이 반반인 검증 문항으로 정확도와 판정 분포를 확인한다.
 """
 import hashlib
+import inspect
 import json
 import re
 from pathlib import Path
@@ -29,7 +30,8 @@ JUDGE_INSTRUCTIONS = (
     "핵심 사실(있으면), 최종 답을 받는다. 결과 밖의 지식은 쓰지 않는다. 반올림·천 단위 쉼표·억/만 단위 표기 "
     "차이는 같은 값으로 본다.\n"
     "1) claims: 답의 사실 주장(숫자, 순위, 대상, 기간, 데이터 없음 여부)을 하나씩 나누고, 각 주장이 결과 표로 "
-    "확인되면 supported=true, 결과 표에 없거나 어긋나면 false다.\n"
+    "확인되면 supported=true, 결과 표에 없거나 어긋나면 false다. 기간·완료 주문·날짜 기준 같은 집계 기준 설명은 "
+    "실행 SQL에 그 조건이 있으면 supported=true다.\n"
     "2) correctness: 정답 표와 핵심 사실을 기준으로 아래 루브릭의 점수(1~5)를 매긴다. 정답 표가 없으면 결과 표를 "
     "정답으로 본다.\n" + RUBRIC
 )
@@ -109,14 +111,22 @@ def rule_judge(result, answer, question="", gold=None):
     return True, "결과와 일치"
 
 
+def call_judge(judge, result, answer, question="", gold=None, **extra):
+    """판정자가 받는 인자만 넘긴다. 규칙 판정기는 facts·sql을 받지 않는다."""
+    params = inspect.signature(judge).parameters
+    kw = {k: v for k, v in {"gold": gold, **extra}.items() if k in params}
+    return judge(result, answer, question, **kw)
+
+
 def llm_judge(client, model, budget=None, prices=None):
     budget = budget or UsageBudget(SETTINGS.eval_cost_limit_usd, prices or SETTINGS.prices)
-    def judge(result, answer, question="", gold=None, facts=None):
+    def judge(result, answer, question="", gold=None, facts=None, sql=None):
         gold = safe_gold(gold)
         kw = dict(model=model, instructions=JUDGE_INSTRUCTIONS, store=False, text_format=AnswerVerdict,
                   input=[{"role": "user", "content": f"<질문>\n{question}\n</질문>\n"
                          f"<정답>\n{_table(gold) if gold is not None else '(없음)'}\n</정답>\n"
                          f"<핵심 사실>\n{_facts_text(facts)}\n</핵심 사실>\n"
+                         f"<실행 SQL>\n{sql or '(없음)'}\n</실행 SQL>\n"
                          f"<결과>\n{_table(result)}\n</결과>\n<답>\n{answer}\n</답>"}])
         kw["max_output_tokens"] = budget.output_limit(model, kw, 1024)
         kw["timeout"] = 30
@@ -212,7 +222,7 @@ def qualify(judge, labels, repeats=3, should_stop=None):
         for x in labels:
             if should_stop and should_stop():
                 return out | {"reason": "자격 검사가 중단됐다"}
-            run.append(bool(judge(x["result"], x["answer"], x.get("question") or "")[0]))
+            run.append(bool(call_judge(judge, x["result"], x["answer"], x.get("question") or "", sql=x.get("sql"))[0]))
         runs.append(run)
     cols = list(zip(*runs))
     majority = [sum(c) * 2 > len(c) for c in cols]

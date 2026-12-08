@@ -36,7 +36,7 @@ EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_o
 def label_row(run_id, task_id, result, label):
     """judge_labels.jsonl과 같은 형식(설계 §5.1)."""
     return {"run_id": str(run_id), "task_id": task_id, "question": result.get("question"),
-            "result": result.get("sql_result"), "answer": result.get("answer"),
+            "result": result.get("sql_result"), "answer": result.get("answer"), "sql": result.get("executed_sql"),
             "human_label": int(bool(label["human_label"])), "note": label.get("note") or "",
             "labeled_by": label["owner_id"]}
 
@@ -646,12 +646,12 @@ class PgStore:
     def eval_labels(self, rid=None):
         rows = self.db.query(
             "SELECT DISTINCT ON (l.run_id, l.task_id) l.run_id, l.task_id, r.question, r.sql_result, r.answer,"
-            " l.human_label, l.note, l.owner_id FROM lab_eval_labels l"
+            " l.human_label, l.note, l.owner_id, r.executed_sql FROM lab_eval_labels l"
             " JOIN lab_eval_results r ON r.run_id=l.run_id AND r.task_id=l.task_id"
             " WHERE l.owner_id=%s AND (%s::uuid IS NULL OR l.run_id=%s::uuid)"
             " ORDER BY l.run_id, l.task_id, r.id",
             (current_principal().username, rid, rid))
-        return [label_row(r[0], r[1], {"question": r[2], "sql_result": r[3], "answer": r[4]},
+        return [label_row(r[0], r[1], {"question": r[2], "sql_result": r[3], "answer": r[4], "executed_sql": r[8]},
                           {"human_label": r[5], "note": r[6], "owner_id": r[7]}) for r in rows]
 
     def mark_interrupted_runs(self):

@@ -225,11 +225,13 @@ def test_llm_judge_sends_facts_and_scores():
     c = ParseClient(False)
     judge = J.llm_judge(c, "lower-model", prices={"lower-model": (1.0, 2.0)})
     facts = [{"alts": [{"labels": ["더현대 서울"], "values": ["1523400000"]}]}]
-    ok, why = judge(STORE_SALES, "답", "질문", STORE_SALES, facts=facts)
+    ok, why = J.call_judge(judge, STORE_SALES, "답", "질문", STORE_SALES, facts=facts, sql="SELECT 1 /*기준*/")
     content = c.seen[0]["input"][0]["content"]
     assert not ok and "근거 없는 주장: c" in why
     assert "<핵심 사실>\n- 더현대 서울 1523400000" in content and '<정답>\n{"columns"' in content
     assert judge.last_scores == {"groundedness": 0.0, "correctness": 2}
+    assert "<실행 SQL>" in content and "SELECT 1 /*기준*/" in content
+    assert J.call_judge(J.rule_judge, STORE_SALES, "더현대 서울 1,523,400,000원", "q", None, facts=facts, sql="x")[0]
 
 
 @pytest.mark.parametrize("qualified", [True, False])

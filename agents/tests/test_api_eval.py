@@ -171,3 +171,12 @@ def test_judge_qualification_is_cached_by_labels():
     q = svc._qualification(judge, lambda: False)
     assert q["qualified"] and q["kappa"] == 1.0 and len(calls) == 60
     assert svc._qualification(judge, lambda: False) is q and len(calls) == 60     # 같은 라벨이면 다시 부르지 않는다
+
+
+def test_case_gold_returns_sample_gold_table():
+    c, svc, _ = client()
+    run = start(c, svc)
+    g = c.get(f"/lab/eval/runs/{run['id']}/cases/agg-001/gold").json()
+    assert g["task_id"] == "agg-001" and g["gold_sql"] and g["gold"]["columns"] and g["gold"]["rows"]
+    assert c.get(f"/lab/eval/runs/{run['id']}/cases/nope/gold").status_code == 404
+    assert c.get(f"/lab/eval/runs/{run['id']}/cases/amb-001/gold").json()["gold"] is None   # 되묻기 문항은 정답 SQL이 없다

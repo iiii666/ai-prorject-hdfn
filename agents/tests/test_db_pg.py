@@ -142,7 +142,7 @@ def test_eval_labels_round_trip(pg):
         st.set_label(rid, "agg-001", False, "n2")
         got = st.eval_labels(rid)
         assert got == [{"run_id": str(rid), "task_id": "agg-001", "question": "q", "result": {"columns": ["x"], "rows": [[1]]},
-                        "answer": "a", "human_label": 0, "note": "n2", "labeled_by": got[0]["labeled_by"]}]
+                        "answer": "a", "sql": None, "human_label": 0, "note": "n2", "labeled_by": got[0]["labeled_by"]}]
         assert st.eval_results(rid)[0]["correctness"] == 5
         token = set_principal(Principal("someone-else", "user"))
         try:

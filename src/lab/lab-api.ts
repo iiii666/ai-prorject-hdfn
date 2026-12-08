@@ -239,6 +239,8 @@ export type JudgeQualification = {
   reason: string;
   judge_model?: string;
 };
+export type CaseTable = { columns: string[]; rows: unknown[][]; truncated?: boolean; row_count?: number };
+export type CaseGold = { task_id: string; gold_sql: string | null; gold: CaseTable | null; masked: number };
 export type HumanLabel = { human_label: number; note: string };
 export type McNemar = { key: string; pairs: number; worse: number; better: number; p: number; regressed: boolean };
 export type EvalRow = {
@@ -265,6 +267,8 @@ export type EvalRow = {
   groundedness?: number | null;
   correctness?: number | null;
   judge_reason?: string | null;
+  executed_sql?: string | null;
+  sql_result?: CaseTable | null;
   trace: TraceTurn[];
   events: LabEvent[];
 };
@@ -362,6 +366,8 @@ export const evalApi = {
       `/api/lab/eval/runs/${runId}/labels/${encodeURIComponent(taskId)}`,
       { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label, note }) },
     ),
+  caseGold: (runId: string, taskId: string) =>
+    request<CaseGold>(`/api/lab/eval/runs/${runId}/cases/${encodeURIComponent(taskId)}/gold`),
   labels: () =>
     request<{ n: number; positive: number; negative: number; min_labels: number }>("/api/lab/eval/labels"),
 };

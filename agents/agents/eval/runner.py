@@ -6,7 +6,6 @@
 """
 import hashlib
 import hmac
-import inspect
 import json
 import math
 import secrets
@@ -293,9 +292,10 @@ def distractor_results(task, db, cache):
 
 
 def _judge_call(judge, rec, task, gold, facts):
-    """LLM 판정자만 기대 사실을 받는다. 정답 표는 판정자가 safe_gold로 거른다(규칙 판정기는 모델에 보내지 않는다)."""
-    kw = {"facts": facts} if "facts" in inspect.signature(judge).parameters else {}
-    return judge(rec["result"], rec["answer"], task["question"], gold, **kw)
+    """LLM 판정자만 기대 사실과 실행 SQL을 받는다. 정답 표는 판정자가 safe_gold로 거른다."""
+    from .judge import call_judge
+    return call_judge(judge, rec["result"], rec["answer"], task["question"], gold, facts=facts,
+                      sql=rec.get("executed_sql"))
 
 
 def grade_row(task, rec, gold, judge=None, fingerprint_key=None, distractors=(), judge_qualified=True):

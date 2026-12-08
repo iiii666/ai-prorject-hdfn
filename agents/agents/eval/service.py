@@ -150,8 +150,9 @@ class EvalService:
                                   error=f"{type(e).__name__}: {e}"[:500], finished=True)
 
     def _qualification(self, judge, stopped):
-        labels = self.store.eval_labels()
-        key = (self.settings.lower_model, hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
+        # 화면에서 단 라벨 + 실제 답을 변조해 만든 오답 보충 라벨(golden/judge_labels.jsonl, 설계 §5.1)
+        labels = self.store.eval_labels() + J.load_labels()
+        key =(self.settings.lower_model, hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
                J.labels_hash(labels))
         if key not in self._quals:
             q = J.qualify(judge, labels, should_stop=stopped) | {"judge_model": self.settings.lower_model}
@@ -172,10 +173,33 @@ class EvalService:
                 for x in self.store.eval_labels(run_id)}
 
     def labels(self):
-        items = self.store.eval_labels()
+        stored, filed = self.store.eval_labels(), J.load_labels()
+        items = stored + filed
         pos = sum(x["human_label"] for x in items)
         return {"labels": items, "n": len(items), "positive": pos, "negative": len(items) - pos,
-                "min_labels": J.MIN_LABELS, "labels_hash": J.labels_hash(items)}
+                "from_file": len(filed), "min_labels": J.MIN_LABELS, "labels_hash": J.labels_hash(items)}
+
+    # --- 사례 정답 표(사람 판정용) -------------------------------------------------------------
+    def case_gold(self, run_id, task_id):
+        """사례의 정답 결과. 평가와 같은 고정 합성 샘플(SampleDatabase)에서 gold_sql을 돌린다.
+        운영 DB 값이 아니며, 화면에는 고객 수 5 미만 그룹을 가려서 보낸다(정답은 보호 필터를 거치지 않으므로)."""
+        from contextlib import nullcontext
+        from ..harness.policy import mask_small_groups
+        from .runner import gold_results
+        from .sample import SampleDatabase
+        run = self.store.get_run(run_id)
+        if not any(r["task_id"] == task_id for r in self.store.eval_results(run_id)):
+            raise NotFound(task_id)
+        task = next((t for t in load_taskset(run["taskset"]) if t["id"] == task_id), None)
+        if not task or not task.get("gold_sql"):
+            return {"task_id": task_id, "gold": None, "gold_sql": None, "masked": 0}
+        ctx = self.db.evaluation_snapshot() if hasattr(self.db, "evaluation_snapshot") else nullcontext(self.db)
+        with ctx as snap:
+            sample = SampleDatabase(snap, metadata=run["config"].get("eval_metadata", "on") == "on")
+            g = gold_results(task, sample, {})[0]
+        rows, masked = mask_small_groups([str(c) for c in g["columns"]], g["rows"][:50])
+        return {"task_id": task_id, "gold_sql": task["gold_sql"], "masked": masked,
+                "gold": {"columns": g["columns"], "rows": rows, "truncated": g["truncated"] or len(g["rows"]) > 50}}
 
     def cancel(self, run_id):
         run = self.store.get_run(run_id)

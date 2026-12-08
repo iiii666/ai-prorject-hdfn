@@ -66,6 +66,11 @@ def mount(app: FastAPI, svc, ApiError):
     def set_label(run_id: str, task_id: str, body: LabelBody):
         return call(svc.set_label, run_id, task_id, body.label, body.note)
 
+    @app.get("/lab/eval/runs/{run_id}/cases/{task_id}/gold")
+    def case_gold(run_id: str, task_id: str):
+        """사례의 정답 표(고정 합성 샘플 기준). 사람 판정 화면에서 쓴다."""
+        return call(svc.case_gold, run_id, task_id)
+
     @app.get("/lab/eval/labels")
     def labels():
         """judge_labels.jsonl 형식의 사람 라벨 전체(내보내기·자격 검사 입력)."""
