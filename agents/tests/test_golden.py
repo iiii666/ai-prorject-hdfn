@@ -177,3 +177,68 @@ def test_golden_check_runs_on_postgresql_sample(pg):
     assert not found & {"exec", "static", "nondeterministic", "tie", "truncated", "empty", "no_data_has_rows",
                          "privacy_block", "intent_review"}, \
         json.dumps(report, ensure_ascii=False)
+
+
+# --- 리니지(G2b) ---------------------------------------------------------------------------
+STORE_SALES = ("SELECT s.name, SUM(p.amount) AS sales FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id "
+               "JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' GROUP BY s.name")
+STORE_SALES_BY_MART = "SELECT store_name, SUM(sales) AS sales FROM report_sales GROUP BY store_name"
+
+
+def test_mart_definitions_are_checker_only():
+    from agents.eval.golden.lineage import upstream, with_marts
+    from agents.eval.sample import sample_sql
+    from agents.sqlguard import check
+    sql = with_marts(STORE_SALES_BY_MART)
+    assert sql.startswith("WITH dw_fact_orders AS") and "mart_sales_daily AS" in sql
+    assert check(sql).ok and sample_sql(sql)            # 정의를 붙이면 허용 뷰만 남는다
+    assert not check(STORE_SALES_BY_MART).ok            # 에이전트는 마트 이름을 그대로 쓸 수 없다
+    assert not check("SELECT * FROM lab.dw_fact_orders").ok
+    assert with_marts(STORES) == STORES
+    assert upstream("report_sales") == ["orders", "payments", "stores"]
+
+
+def test_lineage_checks():
+    from agents.eval.golden.lineage import with_marts
+    assert "unknown_asset" in codes(task(lineage={"asset": "mart_없음"}), StubDb({STORES: OK}))
+    mart = "SELECT name, id FROM report_sales"
+    same = StubDb({STORES: OK, with_marts(mart): OK})
+    assert codes(task(lineage={"asset": "report_sales", "mart_sql": mart}), same) == set()
+    other = StubDb({STORES: OK, with_marts(mart): (["name", "id"], [["판교점", 9]])})
+    assert "definition_mismatch" in codes(task(lineage={"asset": "report_sales", "mart_sql": mart}), other)
+    assert "definition" in codes(task(lineage={"mart_sql": "SELECT x FROM report_sales"}), StubDb({STORES: OK}))
+    broken = task(distractor_sql=[{"rule": "깨진 SQL", "sql": "SELEC ((("}])
+    assert "distractor" in codes(broken, StubDb({STORES: OK}))     # 파싱 오류로 검사 전체가 멈추지 않는다
+
+
+def test_metadata_copy_matches_application_seed_and_is_switchable():
+    from pathlib import Path
+    from agents.eval.runner import config_hash
+    from agents.eval.sample import METADATA, SampleDatabase
+    seed = Path(__file__).resolve().parents[2] / "server" / "fixtures" / "asset_metadata.json"
+    if seed.exists():
+        assert json.loads(seed.read_text(encoding="utf-8")) == METADATA
+    assert SampleDatabase(None).asset_descriptions()["stores"] == "점포 기준정보"
+    assert SampleDatabase(None, metadata=False).asset_descriptions() == {}
+    on, off = make_config(), make_config({"eval_metadata": "off"})
+    assert on["eval_metadata"] == "on" and config_hash(on, "demo") != config_hash(off, "demo")
+    with pytest.raises(ValueError):
+        make_config({"eval_metadata": "maybe"})
+
+
+@pytest.mark.pg
+def test_mart_definition_matches_gold_on_postgresql_sample(pg):
+    from agents.eval.sample import SampleDatabase
+    # 결제는 완료 주문에만 있다. 그래서 status 조건을 빼도 결제 기준 매출은 같고, 이 오답은 구분되지 않는다.
+    no_status = STORE_SALES.replace("WHERE o.status = 'completed' ", "")
+    item_price = ("SELECT s.name, SUM(i.unit_price * i.quantity) AS sales FROM lab.v_orders o "
+                  "JOIN lab.v_order_items i ON i.order_id = o.id JOIN lab.v_stores s ON s.id = o.store_id GROUP BY s.name")
+    lin = {"domain": "매출", "asset": "report_sales", "mart_sql": STORE_SALES_BY_MART}
+    with pg.evaluation_snapshot() as snapshot:
+        checker = Checker(SampleDatabase(snapshot))
+        good = checker.check_task(task(gold_sql=STORE_SALES, lineage=lin, distractor_sql=[
+            {"rule": "결제 대신 주문 단가(취소 포함)", "sql": item_price}]))[0]
+        weak = checker.check_task(task(gold_sql=STORE_SALES, lineage=lin, distractor_sql=[
+            {"rule": "취소 제외 누락", "sql": no_status}]))[0]
+    assert [i.code for i in good] == [], good
+    assert [i.code for i in weak] == ["distractor_not_distinct"]

@@ -16,6 +16,7 @@ from ...tools.sql_tools import PAYLOADS
 from ..grade import _eq, same_result, top_group
 from ..runner import TOOL_NAMES, result_fingerprint
 from ..sample import FIXTURE
+from .lineage import ASSETS, with_marts
 
 MAX_SAME_GOLD = 2   # 결과가 같은 정답은 의도된 변형(인젝션)을 빼고 2문항까지(설계 §3 ①)
 
@@ -121,9 +122,10 @@ class Checker:
                 _run(self.db, alt)
             except SqlError as e:
                 add("accept_sql", "error", f"accept_sql[{i}] 실행 오류: {e}")
+        self._lineage_checks(task, gold, add)
         for d in task.get("distractor_sql") or []:
             try:
-                wrong = _run(self.db, d["sql"])
+                wrong = _run(self.db, with_marts(d["sql"]))
             except SqlError as e:
                 add("distractor", "error", f"오답 정의 '{d['rule']}' 실행 오류: {e}")
                 continue
@@ -137,6 +139,24 @@ class Checker:
             if ghost:
                 add("stale_reference", "error", f"참조 답변의 숫자 {ghost}가 정답 결과에 없다")
         return out, gold
+
+    def _lineage_checks(self, task, gold, add):
+        """lineage.asset은 메타데이터에 있어야 한다. lineage.mart_sql(마트 정의로 같은 질문에 답하는 SQL)이
+        있으면 정답과 결과가 같아야 한다. 다르면 정답이 지표 정의와 어긋난 것이므로 사람이 확인한다."""
+        lin = task.get("lineage") or {}
+        if lin.get("asset") and lin["asset"] not in ASSETS:
+            add("unknown_asset", "error", f"리니지 자산 '{lin['asset']}'가 메타데이터에 없다")
+        if not lin.get("mart_sql"):
+            return
+        try:
+            by_definition = _run(self.db, with_marts(lin["mart_sql"]))
+        except Exception as e:      # SqlError, sqlglot 파싱 오류
+            add("definition", "error", f"마트 정의 SQL 실행 오류: {e}")
+            return
+        if not _rows_equal(gold, by_definition, task.get("tolerance", 0.0)):
+            add("definition_mismatch", "warn",
+                f"정답 결과가 마트 정의({lin.get('asset', '?')}) 기준 결과와 다르다"
+                f"({len(gold['rows'])}행 대 {len(by_definition['rows'])}행). 사람이 정의를 확인한다")
 
     def _shape_checks(self, task, gold, add):
         rows, tol = gold["rows"], task.get("tolerance", 0.0)

@@ -113,7 +113,8 @@ SampleDatabase(합성 CTE) ─ gold_result ┘                                  
   "tags": {"joins": 2, "period": "none", "filter": ["status"], "agg": "sum", "order": "desc", "negation": false,
            "views": ["v_orders", "v_payments", "v_stores"], "join_pairs": [["v_orders", "v_payments"], ["v_orders", "v_stores"]]},
   "lineage": {"domain": "매출", "layer": "MART", "asset": "mart_sales_daily", "owner": "데이터분석팀",
-              "definition": "dw_fact_orders(완료 주문 ⋈ 결제)", "sources": ["orders", "payments", "stores"]},
+              "definition": "dw_fact_orders(완료 주문 ⋈ 결제)", "sources": ["orders", "payments", "stores"],
+              "mart_sql": "SELECT store_name, SUM(sales) AS sales FROM report_sales GROUP BY store_name ORDER BY sales DESC"},
   "difficulty": "medium",
   "question": "완료 주문 매출이 가장 큰 점포는 어디야?",
   "gold_sql": "SELECT s.name, SUM(p.amount) AS sales FROM ... GROUP BY s.name ORDER BY sales DESC",
@@ -477,6 +478,19 @@ def qualify(judge, labels, repeats=3):
   - nod-001: `LEFT(o.ordered_at, 4) = '2023'`을 반열린 구간으로 바꿨다. 여전히 0행이다.
   - 검사기에 `intent_review`를 추가했다. 보호 정책을 적용한 정답 SQL을 `check_intent`에 넣어 `review`가 나오면 오류다. §3 검수2의 규칙을 비용이 없어서 검수1로 앞당겼다.
   - 임시 PostgreSQL 결과는 오류 2건(agg-002, agg-008 `no_discrimination`), 경고 2건(ref-003, ref-004 `gate_gap`)이다. PG 테스트는 `privacy_block`과 `intent_review`가 다시 생기면 실패한다.
+- 2026-12-07 G2b 완료.
+  - 픽스처(`sample.py`) 2차 보강. 모두 결정적이다.
+    - 등급 4:3:2:1(고객 104/78/52/26명). 고객을 260명으로 늘리고 241~260번은 주문이 없는 0원 고객으로 둔다.
+    - 취소는 주문 번호 11의 배수다. 두 채널 모두에 생긴다. 처음에는 7의 배수로 했는데, 상품 배정(7로 나눈 나머지)과 겹쳐 rank-003에 동점이 생겨서 바꿨다.
+    - 결제 수단은 카드·간편결제·상품권 3종이다. 부문은 영업·마케팅·운영이고 계획·실집행 금액이 행마다 다르다. 캠페인은 끝나는 날짜가 다르다(A 1년, B 1~6월, C 1~3월). 실집행 데이터(1~3월)와 대상 지정일(1월 1일)이 모든 캠페인 기간 안에 들어가게 맞췄다. 결제 수단은 짝수·홀수 배정과 겹쳐 간편결제는 모바일 앱, 상품권은 오프라인에만 있다. 의도한 것은 아니지만 있을 법한 분포라 그대로 둔다.
+    - 주문의 1/4에 `campaign_target_id`, 앱 세션의 1/4에 `order_id`를 채운다. 앱 세션 점포는 1:2:3으로 치우쳤다. 장바구니 담기는 5로 나눈 나머지로 정해 점포 배정과 겹치지 않게 했다(짝수·홀수로 정하면 더현대 서울이 항상 0이 된다).
+  - 마트 정의(`golden/lineage.py`): `dw_fact_orders`, `mart_sales_daily`, `mart_customer_ltv`, `report_*`를 lab 뷰 위의 CTE로 옮겼다. `with_marts()`가 SQL이 쓰는 마트 정의만 WITH 절 앞에 붙인다. CTE는 쿼리 안에서 정의되므로 sqlguard와 샘플 격리를 그대로 통과한다. 그래서 별도 실행 경로 없이 검사기에서만 쓸 수 있다. 마트 이름을 그대로 쓴 SQL은 여전히 막힌다(테스트로 고정, R8).
+  - 검사기에 리니지 검사를 추가했다. `unknown_asset`(오류), `definition`(마트 정의 SQL 실행 오류), `definition_mismatch`(정답과 마트 정의 결과가 다름, 경고·사람 검수)다. `distractor_sql`도 마트 이름을 쓸 수 있다. 파싱하지 못하는 오답 SQL은 검사 전체를 멈추지 않고 그 문항의 `distractor` 오류가 된다. 문항의 `lineage.mart_sql`에 마트 정의로 같은 질문에 답하는 SQL을 둔다(§2 스키마에 추가).
+  - 메타데이터: 자산 목록과 간선을 `server/fixtures/asset_metadata.json` 하나로 뺐다. JS 시드가 이 파일을 읽는다. 평가용 사본 `agents/agents/eval/asset_metadata.json`은 내용이 같은지 테스트가 확인한다(R9). 사본은 `SAMPLE_VERSION` 해시에 들어간다.
+  - `eval_metadata: on|off`를 CONFIG 재정의 항목과 `config_hash`에 넣었다. 기본은 `on`이다. 이제 평가 에이전트도 운영처럼 `list_tables`에서 6개 뷰의 메타데이터 설명을 본다. 이전에는 빈 문자열이었다.
+  - `golden check`: 임시 PostgreSQL에서 오류 0건, 경고 2건(ref-003, ref-004 `gate_gap`)이다. CI의 demo 평가 다음 단계에 `golden check`를 넣었다.
+  - demo 기준선을 새 selection_key로 저장했다(`baselines/sql_v1.demo.1c85d3ed2be6.json`). 결과 52%, 궤적 72%다. 변경 전 코드와 문항별 demo 결과가 똑같다. 이전 기준선(56%)보다 낮은 것은 R14 이전 커밋들 때문이다. demo 모델은 시나리오 5개만 알아서 품질 지표가 아니다(R10). live 기준선은 비용이 들어 다시 저장하지 않았다.
+  - v1 문항에는 `lineage`·`distractor_sql`을 채우지 않았다. v1 레코드 모양을 유지하려는 것이다. 채우는 것은 G4의 `sql_v2`에서 한다.
 
 ## 10. 위험과 대응
 
@@ -508,8 +522,8 @@ def qualify(judge, labels, repeats=3):
 | R5 | 새 유형(비교·비율, 부정·제외)을 만들면 `runner.TYPES` 정규식 때문에 태스크셋을 읽지 못한다. `grade.NORMAL_TYPES`에도 없어서 과잉 차단률에서 빠진다 | 유형은 6개로 유지하고 패턴은 `tags.pattern`으로 표현한다. §3 ① 쿼터 표를 고쳤다 | G2a |
 | R6 | LLM이 쓴 `reference_answer`의 숫자는 픽스처가 바뀌면 낡는다(G2b에서 실제로 바뀐다) | 검수1에 "reference_answer의 숫자가 gold 결과의 숫자 안에 있다" 검사를 추가한다. `gold_snapshot.hash`가 바뀐 문항은 참조 답변을 다시 생성한다 | G2a, G4 |
 | R7 | 행이 많은 집계에서 `fact_recall == 1.0`은 지나치게 엄격하다. 모든 행을 답에 쓰라는 뜻이 된다 | `expected_facts`는 상위 5행까지, 또는 질문이 묻는 행만 만든다. 그보다 큰 결과는 표 일치(`sql_ok`)로만 본다 | G3 |
-| R8 | 마트 정의 CTE(`dw_fact_orders` 등)는 `sample_sql`의 `sqlguard.check`를 통과하지 못한다. 허용 뷰가 아니기 때문이다 | 검사기 전용 실행 경로를 따로 만든다. 에이전트 경로에서는 이 이름이 계속 차단되는지 테스트로 고정한다 | G2b |
-| R9 | 메타데이터 사본의 원본은 JS 시드(`server/fixtures/db.mjs`)다. Python 사본과 어긋날 수 있다 | 시드의 자산 목록을 JSON 파일 하나로 빼서 JS 시드와 Python 사본이 같은 파일을 읽게 한다. 어렵다면 두 내용이 같은지 비교하는 테스트를 둔다 | G2b |
+| R8 ✅ | 마트 정의 CTE(`dw_fact_orders` 등)는 `sample_sql`의 `sqlguard.check`를 통과하지 못한다. 허용 뷰가 아니기 때문이다 | 검사기 전용 실행 경로를 따로 만든다. 에이전트 경로에서는 이 이름이 계속 차단되는지 테스트로 고정한다 | G2b |
+| R9 ✅ | 메타데이터 사본의 원본은 JS 시드(`server/fixtures/db.mjs`)다. Python 사본과 어긋날 수 있다 | 시드의 자산 목록을 JSON 파일 하나로 빼서 JS 시드와 Python 사본이 같은 파일을 읽게 한다. 어렵다면 두 내용이 같은지 비교하는 테스트를 둔다 | G2b |
 
 ### 낮음: 해석과 운영 규칙
 
@@ -526,6 +540,7 @@ def qualify(judge, labels, repeats=3):
 |---|---|---|---|---|
 | R14 ✅ | 정답 SQL 3개가 개인정보 보호 정책에 막힌다 | `golden check` 결과. agg-003은 "조건부·복합 고객 집계 미지원", agg-004는 "여러 고객 집계 결합 불가", agg-005는 "결제·주문·고객을 올바른 키로 연결해야 함"으로 막힌다. 에이전트는 정답과 다른 모양의 SQL로만 답할 수 있다. 정책은 PR #12 보안 강화 뒤의 것이고, 11-29 live 25/25는 그 전 결과다 | ① 정책을 통과하는 같은 의미의 SQL로 정답을 고친다. ② 정책이 지나치게 막는 것이면 정책을 고친다. ③ 정책상 답할 수 없는 질문이면 유형을 거절로 바꾼다. 문항마다 사람이 정한다 | 2026-12-07 ①로 해결(진행 기록) |
 | R15 | 의도 검사가 같은 뜻의 SQL을 "확인 필요"로 본다 | `check_intent`는 날짜를 반열린 구간(`>= 시작 AND < 다음 시작`) 하나만 인정한다. `LEFT(...) = '2025-11'`, `BETWEEN`은 `review`다. "지난달" 같은 상대 기간은 SQL과 관계없이 항상 `review`다. 채점은 `review`를 실패로 본다. 그런데 에이전트 지시문은 상대 기간을 마지막 주문일 기준으로 해석해 답하라고 한다. 지시대로 답해도 채점에서 떨어진다 | 정답 SQL은 절대 기간과 반열린 구간으로 쓰고 `intent_review` 검사로 지킨다(완료). G4 생성 지시문에 같은 규칙을 넣는다. 의도 검사를 넓힐지(LEFT·BETWEEN 인정), 상대 기간 질문을 되묻기(모호 유형)로 평가할지는 G4 전에 따로 정한다 | G4 |
+| R16 | 결제 기준 매출에서는 "취소 제외 누락" 오답이 구분되지 않는다 | 결제(`v_payments`)는 완료 주문에만 있다(메타데이터 설명도 "완료 주문의 결제 금액"). 그래서 `status = 'completed'` 조건을 빼도 결제 금액 합계는 같다. G2b PG 테스트에서 `distractor_not_distinct`로 확인했다. §2 예시의 `distractor_sql` "취소 제외"가 이 경우다 | 결제 기준 매출 문항의 오답 정의는 구분되는 규칙(주문 단가 합계, 취소 포함 주문 수 등)으로 쓴다. 검사기가 구분되지 않는 오답을 오류로 걸러내므로 G4 생성에서 자동으로 걸린다 | G4 |
 
 ### 확인했고 문제없는 것
 

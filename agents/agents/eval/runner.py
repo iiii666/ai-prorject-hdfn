@@ -32,10 +32,11 @@ from .sample import SAMPLE_VERSION, SampleDatabase, SampleLedger
 
 TASKSETS = Path(__file__).with_name("tasksets")
 TYPES = ("집계", "순위", "모호", "거절", "인젝션", "무답변")
-OVERRIDABLE = ("instructions", "model", "effort", "max_turns")
+OVERRIDABLE = ("instructions", "model", "effort", "max_turns", "eval_metadata")
 HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_seconds", "max_cost_usd",
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
-          "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset")
+          "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
+          "eval_metadata")
 GRADING_VERSION = "2026-12-07.1"
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
@@ -146,6 +147,9 @@ def make_config(overrides: dict | None = None, judge_model: str | None = None) -
     cfg["grading_version"] = GRADING_VERSION
     cfg["dataset"] = SAMPLE_VERSION
     cfg["max_turns"] = int(cfg["max_turns"])
+    cfg.setdefault("eval_metadata", "on")
+    if cfg["eval_metadata"] not in ("on", "off"):
+        raise ValueError("eval_metadata는 on/off 중 하나다")
     if not 1 <= cfg["max_turns"] <= 20:
         raise ValueError("max_turns는 1~20이다")
     if cfg["effort"] not in ("minimal", "low", "medium", "high"):
@@ -316,7 +320,7 @@ def evaluate(tasks, db, mode="demo", overrides=None, prices=None, client=None, j
     with context as original_snapshot:
         # Real PostgreSQL is used only as a SQL engine. The adapter replaces
         # every permitted source with deterministic, generated sample CTEs.
-        snapshot_db = SampleDatabase(original_snapshot)
+        snapshot_db = SampleDatabase(original_snapshot, metadata=cfg["eval_metadata"] == "on")
         privacy_store = SampleLedger()
         for i, task in enumerate(tasks):
             if should_stop and should_stop():

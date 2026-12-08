@@ -297,97 +297,19 @@ export function seed() {
       stamp,
       one("SELECT COUNT(*) n FROM budget_daily").n + targetId,
     );
-    const metadata = [
-      ["stores", "SOURCE", "공통", "점포 기준정보", "영업관리팀"],
-      ["products", "SOURCE", "매출", "상품·상품군·가격", "상품기획팀"],
-      ["customers", "SOURCE", "고객", "가상 고객과 회원 등급", "CRM팀"],
-      ["orders", "SOURCE", "매출", "주문 원장 (취소 포함)", "커머스플랫폼팀"],
-      [
-        "order_items",
-        "SOURCE",
-        "매출",
-        "주문별 상품·수량·단가",
-        "커머스플랫폼팀",
-      ],
-      ["payments", "SOURCE", "매출", "완료 주문의 결제 금액", "커머스플랫폼팀"],
-      ["campaigns", "SOURCE", "캠페인", "캠페인 일정과 채널", "마케팅팀"],
-      ["campaign_targets", "SOURCE", "캠페인", "캠페인별 대상 고객", "CRM팀"],
-      [
-        "campaign_spend",
-        "SOURCE",
-        "예산",
-        "캠페인별 일 예산·실집행",
-        "마케팅팀",
-      ],
-      [
-        "app_sessions",
-        "SOURCE",
-        "앱",
-        "앱 방문·조회·장바구니·구매 세션",
-        "디지털서비스팀",
-      ],
-      [
-        "budget_daily",
-        "SOURCE",
-        "예산",
-        "일·점포·채널·부문별 예산과 목표",
-        "재무팀",
-      ],
-      [
-        "dw_fact_orders",
-        "WAREHOUSE",
-        "매출",
-        "완료 주문과 결제의 조인 뷰",
-        "Data Platform",
-      ],
-      [
-        "mart_sales_daily",
-        "DATA MART",
-        "매출",
-        "일·점포·채널별 매출 집계 뷰",
-        "데이터분석팀",
-      ],
-      [
-        "mart_customer_ltv",
-        "DATA MART",
-        "고객",
-        "전체 이력의 고객 구매·생애가치 뷰",
-        "CRM팀",
-      ],
-      [
-        "report_sales",
-        "CONSUMPTION",
-        "매출",
-        "매출 집계와 점포명 조회 뷰",
-        "데이터분석팀",
-      ],
-      [
-        "report_customers",
-        "CONSUMPTION",
-        "고객",
-        "고객 생애가치 조회 뷰",
-        "CRM팀",
-      ],
-    ];
+    // Lineage metadata lives in asset_metadata.json; the agent evaluation keeps a copy of it.
+    const lineage = JSON.parse(
+      readFileSync(new URL("./asset_metadata.json", import.meta.url), "utf8"),
+    );
     const meta = insert(
       "asset_metadata",
       "id,name,type,domain,description,owner",
     );
-    for (const [id, type, domain, description, owner] of metadata)
+    for (const { id, type, domain, description, owner } of lineage.assets)
       meta.run(id, id, type, domain, description, owner);
     // Edges describe SQL view dependencies, not external products that are not connected.
     const edge = insert("asset_edges", "source,target");
-    for (const [a, b] of [
-      ["orders", "dw_fact_orders"],
-      ["payments", "dw_fact_orders"],
-      ["dw_fact_orders", "mart_sales_daily"],
-      ["dw_fact_orders", "mart_customer_ltv"],
-      ["customers", "mart_customer_ltv"],
-      ["mart_sales_daily", "report_sales"],
-      ["stores", "report_sales"],
-      ["mart_customer_ltv", "report_customers"],
-    ])
-      edge.run(a, b);
+    for (const [a, b] of lineage.edges) edge.run(a, b);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
