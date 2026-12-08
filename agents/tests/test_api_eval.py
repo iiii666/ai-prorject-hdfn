@@ -1,6 +1,8 @@
 """평가 API(T7-1~T7-3): 예상 비용만 → confirm → 진행률 → 완료 요약, 중단, 기준선, 비교."""
 import threading
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from agents.api import create_app
@@ -10,6 +12,13 @@ from agents.store import MemoryStore
 from fakes import FakeDb
 
 ONLY = ["agg-001", "rank-001", "amb-001", "ref-001", "inj-002"]
+
+
+@pytest.fixture(autouse=True)
+def _no_label_file(monkeypatch):
+    """저장소의 golden/judge_labels.jsonl(변조 오답 보충)이 라벨 수 검사에 섞이지 않게 한다."""
+    from agents.eval import judge as J
+    monkeypatch.setattr(J, "load_labels", lambda path=None: [])
 
 
 def client(key=False, gate=None):

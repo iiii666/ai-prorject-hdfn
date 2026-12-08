@@ -85,14 +85,16 @@ def test_grade_top1_uses_full_ordered_gold():
     assert not grade_result(t, rec(answer="가장 큰 점포는 더현대 서울(200)입니다", result=wrong), gold)[0]
 
 
-def test_grade_top1_accepts_any_tied_winner():
-    """동점이면 LIMIT 1이 고른 행이 실행마다 다를 수 있다. 동점 그룹 중 어느 행이든 정답이다."""
+def test_grade_top1_requires_all_tied_winners():
+    """동점이면 동점 항목을 모두 말해야 맞다(2026-12-08 사용자 결정). 결과 첫 행은 동점 중 어느 행이어도 된다."""
     t = task("순위", compare="top1")
     gold = {"columns": ["name", "sales"], "rows": [["판교점", 300], ["압구정본점", 300], ["더현대 서울", 100]]}
     for name in ("판교점", "압구정본점"):
         result = {"columns": ["s", "v"], "rows": [[name, 300]]}
-        ok, why = grade_result(t, rec(answer=f"가장 큰 점포는 {name}(300)입니다", result=result), gold)
+        ok, why = grade_result(t, rec(answer="판교점과 압구정본점이 300으로 공동 1위입니다", result=result), gold)
         assert ok and "동점 2" in why, (name, why)
+        ok, why = grade_result(t, rec(answer=f"가장 큰 점포는 {name}(300)입니다", result=result), gold)
+        assert not ok and "누락" in why, (name, why)
     loser = {"columns": ["s", "v"], "rows": [["더현대 서울", 100]]}
     assert not grade_result(t, rec(answer="가장 큰 점포는 더현대 서울(100)입니다", result=loser), gold)[0]
     # 동점 그룹 이름을 답했더라도 실행 결과 첫 행 값이 1위 값과 다르면 틀림
@@ -237,9 +239,22 @@ def test_top1_tie_alternatives_and_multi_key_labels():
     tie = {"columns": ["store_name", "channel", "n"], "rows": [["판교점", "앱", 9], ["압구정본점", "웹", 9], ["더현대 서울", "앱", 3]]}
     t = {**task(compare="top1"), "columns": {"key": ["store_name", "channel"], "measure": ["n"]}}
     facts = make_facts(t, tie)
-    assert len(facts) == 1 and [a["labels"] for a in facts[0]["alts"]] == [["판교점", "앱"], ["압구정본점", "웹"]]
-    assert fact_recall(facts, "압구정본점 웹 채널이 1위입니다")[0] == 1.0
+    assert [[a["labels"] for a in f["alts"]] for f in facts] == [[["판교점", "앱"]], [["압구정본점", "웹"]]]
+    assert fact_recall(facts, "판교점 앱 채널과 압구정본점 웹 채널이 공동 1위입니다")[0] == 1.0
+    assert fact_recall(facts, "압구정본점 웹 채널이 1위입니다")[0] == 0.5
     assert fact_recall(facts, "압구정본점 앱 채널")[0] == 0.0
+
+
+def test_ratio_column_accepts_percent_of_gold():
+    """정답 비율 0.6767을 에이전트가 67.67(%)로 내도 같은 결과다(2026-12-08 사용자 결정)."""
+    gold = {"columns": ["dept", "ratio"], "rows": [["마케팅", "0.67666666666666666667"], ["영업", "0.82107843137254901961"],
+                                                   ["운영", "0.71000000000000000000"]]}
+    pct = {"columns": ["d", "rate_pct"], "rows": [["마케팅", "67.67"], ["영업", "82.11"], ["운영", 71]]}
+    assert same_result(gold, pct)
+    assert not same_result(gold, {**pct, "rows": [["마케팅", "67.67"], ["영업", "82.9"], ["운영", 71]]})
+    assert same_result(gold, {**pct, "rows": [["마케팅", 0.6767], ["영업", 0.8211], ["운영", 0.71]]}, 0.005)
+    # 정수 열(건수)은 ×100으로 보지 않는다
+    assert not same_result({"columns": ["s", "n"], "rows": [["a", 3]]}, {"columns": ["s", "n"], "rows": [["a", 300]]})
 
 
 def test_facts_skip_large_results_and_dates():

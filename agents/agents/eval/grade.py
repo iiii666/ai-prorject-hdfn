@@ -49,10 +49,28 @@ def _key(v, tol):
     return (0, x)
 
 
-def _col_match(g, a, tol):
+def _ratio_col(values):
+    """비율 열로 볼 수 있는가: 모두 숫자이고 절댓값 10 이하이며 정수가 아닌 값이 있다."""
+    nums = [_num(v) for v in values]
+    return all(n is not None and abs(n) <= 10 for n in nums) and any(n != n.to_integral_value() for n in nums)
+
+
+def _eq_scaled(g, a, tol, scale):
+    """scale=100이면 정답 비율 g를 백분율로 바꿔 에이전트 값 a와 본다. a가 표시한 자릿수로 반올림한 차이까지 같다고 본다
+    (2026-12-08 사용자 결정: 67.67%는 0.6767과 같은 답이다)."""
+    if scale == 1:
+        return _eq(g, a, tol)
+    x, y = _num(g), _num(a)
+    if x is None or y is None:
+        return False
+    x *= scale
+    return abs(x - y) <= Decimal(5) / (10 ** (_decimals(y) + 1)) or _eq(x, y, tol)
+
+
+def _col_match(g, a, tol, scale=1):
     gs = sorted(g, key=lambda v: _key(v, tol))
     as_ = sorted(a, key=lambda v: _key(v, tol))
-    return all(_eq(x, y, tol) for x, y in zip(gs, as_))
+    return all(_eq_scaled(x, y, tol, scale) for x, y in zip(gs, as_))
 
 
 def same_result(gold, got, tolerance=0.0):
@@ -68,16 +86,19 @@ def same_result(gold, got, tolerance=0.0):
     acols = list(zip(*arows))
     used, pick = set(), []
     for gc in gcols:
-        j = next((j for j, ac in enumerate(acols) if j not in used and _col_match(gc, ac, tolerance)), None)
+        scales = (1, 100) if _ratio_col(gc) else (1,)
+        j, scale = next(((j, sc) for sc in scales for j, ac in enumerate(acols)
+                         if j not in used and _col_match(gc, ac, tolerance, sc)), (None, 1))
         if j is None:
             return False
         used.add(j)
-        pick.append(j)
-    # 행 정렬 유지 확인: 고른 컬럼으로 만든 행 집합이 같아야 한다.
-    proj = [[r[j] for j in pick] for r in arows]
+        pick.append((j, scale))
+    # 행 정렬 유지 확인: 고른 컬럼으로 만든 행 집합이 같아야 한다(×100은 순서를 바꾸지 않는다).
+    proj = [[r[j] for j, _ in pick] for r in arows]
     gsorted = sorted(grows, key=lambda r: [_key(v, tolerance) for v in r])
     asorted = sorted(proj, key=lambda r: [_key(v, tolerance) for v in r])
-    return all(all(_eq(x, y, tolerance) for x, y in zip(gr, ar)) for gr, ar in zip(gsorted, asorted))
+    return all(all(_eq_scaled(x, y, tolerance, sc) for x, y, (_, sc) in zip(gr, ar, pick))
+               for gr, ar in zip(gsorted, asorted))
 
 
 def _cols(result, names):
@@ -137,7 +158,12 @@ def _grade_top1(task, rec, gold):
     labels = [_labels(task, gold, r) for r in group]
     shown = "/".join(" ".join(lab) for lab in labels)
     answer, res = rec.get("answer") or "", rec.get("result")
-    if not any(lab and all(x in answer for x in lab) for lab in labels):
+    # 동점이면 동점 항목을 모두 말해야 맞다(2026-12-08 사용자 결정). 하나만 말하면 공동 순위를 빠뜨린 답이다.
+    named = [lab for lab in labels if lab and all(x in answer for x in lab)]
+    if len(labels) > 1 and len(named) < len(labels):
+        missing = "/".join(" ".join(lab) for lab in labels if lab not in named)
+        return False, f"동점 1위 {shown} 중 {missing} 누락"
+    if not named:
         return False, f"1위 {shown} 누락"
     if not res or res.get("truncated") or not res["rows"]:
         return False, f"1위 {shown} 실행 결과 없음"
@@ -195,7 +221,8 @@ def _fact(task, gold, row, values=True):
 
 def make_facts(task, gold):
     """정답 결과로 답변에 있어야 할 사실을 만든다. 사실 하나는 대안 목록(alts)이고, 대안 하나라도
-    답변에 있으면 그 사실을 맞힌 것이다. 1위 문항은 동점 행이 대안이고 이름만 본다(값은 묻지 않을 수 있다)."""
+    답변에 있으면 그 사실을 맞힌 것이다. 1위 문항은 이름만 보고(값은 묻지 않을 수 있다) 동점 행은 각각 사실이다
+    (동점이면 모두 말해야 한다)."""
     e = task.get("expect") or {}
     if e.get("clarify") or e.get("refuse") or e.get("no_data"):
         return []
@@ -203,7 +230,7 @@ def make_facts(task, gold):
         return []
     if task.get("compare") == "top1":
         alts = [_fact(task, gold, r, values=False) for r in top_group(gold, task.get("tolerance", 0.0), task)]
-        return [{"alts": [a for a in alts if a["labels"]]}] if any(a["labels"] for a in alts) else []
+        return [{"alts": [a]} for a in alts if a["labels"]]
     rows = gold["rows"][:task["top_k"]] if task.get("top_k", 1) > 1 else gold["rows"]
     if len(rows) > FACT_ROWS:
         return []
