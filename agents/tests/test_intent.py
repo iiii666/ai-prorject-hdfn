@@ -155,3 +155,44 @@ def test_non_numeric_claim_without_query_is_withheld():
     state.stop("완료", 0, "매출이 늘었습니다.")
     verify_answer(state, MemoryStore())
     assert "대조하지 못했습니다" in state.answer
+
+
+SESSION_SQL = ("SELECT o.channel, COUNT(*) AS n FROM lab.v_app_sessions s JOIN lab.v_orders o ON o.id = s.order_id "
+               "WHERE s.session_date >= '2025-03-01' AND s.session_date < '2025-04-01' GROUP BY o.channel")
+TARGET_SQL = ("SELECT o.channel, COUNT(*) AS n FROM lab.v_campaign_targets t "
+              "JOIN lab.v_orders o ON o.campaign_target_id = t.id "
+              "WHERE t.targeted_at >= '2025-03-01' AND t.targeted_at < '2025-04-01' GROUP BY o.channel")
+
+
+def test_session_and_target_questions_may_anchor_on_their_own_date():
+    """R17: foreign-key joins to orders keep the event's own date as the period."""
+    assert check_intent("2025년 3월에 주문으로 이어진 앱 세션 수를 주문 채널별로", SESSION_SQL)["status"] == "matched"
+    assert check_intent("2025년 3월에 캠페인 대상 지정된 고객의 주문 수를 채널별로", TARGET_SQL)["status"] == "matched"
+    by_order = SESSION_SQL.replace("s.session_date", "o.ordered_at")
+    assert check_intent("2025년 3월에 주문으로 이어진 앱 세션 수를 주문 채널별로", by_order)["status"] == "matched"
+    # Without the event word the order date stays the only anchor, and payment
+    # date questions still need paid_at.
+    assert reasons(check_intent("2025년 3월 주문 수를 채널별로", SESSION_SQL)) == {"기간"}
+    assert reasons(check_intent("2025년 3월 세션의 결제일 기준 주문 수", SESSION_SQL)) == {"기간"}
+
+
+CAMPAIGN_SALES = ("SELECT c.name, SUM(p.amount) AS sales FROM lab.v_campaign_targets t "
+                  "JOIN lab.v_campaigns c ON c.id = t.campaign_id "
+                  "JOIN lab.v_orders o ON o.campaign_target_id = t.id JOIN lab.v_payments p ON p.order_id = o.id "
+                  "WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' "
+                  "GROUP BY c.name")
+
+
+def test_campaign_attributed_revenue_is_a_checked_revenue_definition():
+    """R17: target and campaign joins point each order to one row, so payments are not duplicated."""
+    assert check_intent("2025년 3월 캠페인별 매출", CAMPAIGN_SALES)["status"] == "matched"
+    # The campaign must hang off the target, and the target off the order.
+    loose = CAMPAIGN_SALES.replace("c.id = t.campaign_id", "c.id = o.store_id")
+    assert "매출 정의" in reasons(check_intent("2025년 3월 캠페인별 매출", loose))
+    by_customer = CAMPAIGN_SALES.replace("o.campaign_target_id = t.id", "o.customer_id = t.customer_id")
+    assert "매출 정의" in reasons(check_intent("2025년 3월 캠페인별 매출", by_customer))
+    sessions = ("SELECT s.store_id, SUM(p.amount) AS sales FROM lab.v_app_sessions s "
+                "JOIN lab.v_orders o ON o.id = s.order_id JOIN lab.v_payments p ON p.order_id = o.id "
+                "WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' "
+                "GROUP BY s.store_id")
+    assert "매출 정의" in reasons(check_intent("2025년 3월 세션 점포별 매출", sessions))

@@ -7,6 +7,8 @@ import json
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 
+from sqlglot import exp
+
 from ...db import SqlError
 from ...harness.policy import input_gate, mask_small_groups, numbers_in, output_gate
 from ...intent import check_intent
@@ -42,6 +44,42 @@ def _measure_index(task, result):
     cols = (task.get("columns") or {}).get("measure") or []
     picked = [i for i, c in enumerate(result["columns"]) if c in cols]
     return picked or list(range(1, len(result["columns"])))
+
+
+def _order_index(sql, result):
+    """ORDER BY 첫 키가 가리키는 결과 컬럼 위치. 상위 k의 경계는 정렬 기준 측정값으로 정해진다.
+    이름 같은 둘째 키로 동점을 끊어도 질문의 상위 k는 여전히 하나로 정해지지 않으므로 첫 키만 본다.
+    키를 결과 컬럼(별칭·이름)으로 찾지 못하면 빈 목록이다."""
+    import sqlglot
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except Exception:
+        return []
+    order = tree.args.get("order")
+    if not order:
+        return []
+    names = [c.lower() for c in result["columns"]]
+    by_sql = {}
+    for i, e in enumerate(tree.expressions[:len(names)]):
+        by_sql[(e.this if isinstance(e, exp.Alias) else e).sql(dialect="postgres").lower()] = i
+    key = order.expressions[0].this
+    text = key.sql(dialect="postgres").lower()
+    if isinstance(key, exp.Literal) and key.is_int and 1 <= int(key.this) <= len(names):
+        return [int(key.this) - 1]
+    if text in by_sql:
+        return [by_sql[text]]
+    if isinstance(key, exp.Column) and not key.table and key.name.lower() in names:
+        return [names.index(key.name.lower())]
+    return []
+
+
+def _grouped(sql):
+    """바깥 SELECT에 GROUP BY가 있는가."""
+    import sqlglot
+    try:
+        return bool(sqlglot.parse_one(sql, read="postgres").args.get("group"))
+    except Exception:
+        return False
 
 
 def _rows_equal(a, b, tol):
@@ -160,15 +198,39 @@ class Checker:
 
     def _shape_checks(self, task, gold, add):
         rows, tol = gold["rows"], task.get("tolerance", 0.0)
+        if len(rows) == 1 and _grouped(task["gold_sql"]):
+            add("single_group", "error", "'~별' 그룹 집계인데 그룹이 하나뿐이다. 그룹을 나눴는지 변별하지 못한다. "
+                                         "값이 여럿인 차원이나 기간을 쓴다")
         if task.get("compare") == "top1":
             group = top_group(gold, tol)
             if len(group) > 1 and task.get("ties") != "any":
                 add("tie", "error", f"1위가 {len(group)}개 동점이다: {[r[0] for r in group]}. "
                                     "동점 허용 문항이면 ties='any'를 명시한다")
+        k = task.get("top_k") or 1
         idx = _measure_index(task, gold)
+        if k > 1:
+            full = self._unlimited(task["gold_sql"])
+            groups = len(full["rows"]) if full else None
+            if groups is not None and groups <= k:
+                add("topk_trivial", "error", f"그룹이 {groups}개라 상위 {k}개가 전체다. 그룹이 더 많은 차원을 쓴다")
+            elif full:
+                keys = _order_index(task["gold_sql"], full) or idx
+                if keys and all(_eq(full["rows"][k - 1][i], full["rows"][k][i], tol) for i in keys):
+                    add("tie", "error", f"{k}위와 {k + 1}위가 동점이다({[full['rows'][k][i] for i in keys]}). "
+                                        "상위 k개가 하나로 정해지지 않는다")
         if len(rows) >= 2 and idx and all(all(_eq(r[i], rows[0][i], tol) for r in rows) for i in idx):
             add("no_discrimination", "error",
                 f"{len(rows)}개 그룹의 측정값이 모두 같다({[rows[0][i] for i in idx]}). 픽스처 분포를 고쳐야 한다")
+
+    def _unlimited(self, sql):
+        """LIMIT을 뗀 결과. 상위 k 문항이 전체를 묻는지, k위 경계에 동점이 있는지 본다."""
+        import sqlglot
+        try:
+            tree = sqlglot.parse_one(sql, read="postgres")
+            tree.set("limit", None)
+            return _run(self.db, tree.sql(dialect="postgres"))
+        except Exception:
+            return None
 
     def _type_checks(self, task, add):
         kind = task["type"]

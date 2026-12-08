@@ -17,8 +17,17 @@ CUSTOMER_KEYS = {
 FACTS = {"v_payments", "v_order_items"}
 SENSITIVE = set(CUSTOMER_KEYS) | FACTS
 IDENTIFIERS = {"id", "customer_id", "order_id", "campaign_target_id"}
+# Foreign-key joins between sensitive views. Rows linked this way belong to the
+# same customer (checked by data_quality's mismatch counts), and every
+# customer-bearing alias still gets its own distinct-customer threshold.
+FK_EDGES = (
+    {("v_orders", "id"), ("v_payments", "order_id")},
+    {("v_orders", "id"), ("v_order_items", "order_id")},
+    {("v_campaign_targets", "id"), ("v_orders", "campaign_target_id")},
+    {("v_orders", "id"), ("v_app_sessions", "order_id")},
+)
 MIN_CUSTOMERS = 5
-PRIVACY_POLICY_VERSION = "cohort-v2"
+PRIVACY_POLICY_VERSION = "cohort-v3"
 
 
 @dataclass
@@ -79,8 +88,7 @@ def _connected_sensitive_sources(select, sources):
             av, bv = sources[a.table], sources[b.table]
             pair = {(av, a.name.lower()), (bv, b.name.lower())}
             valid = (
-                pair in ({("v_orders", "id"), ("v_payments", "order_id")},
-                         {("v_orders", "id"), ("v_order_items", "order_id")})
+                pair in FK_EDGES
                 or (av in CUSTOMER_KEYS and bv in CUSTOMER_KEYS
                     and a.name.lower() == CUSTOMER_KEYS[av]
                     and b.name.lower() == CUSTOMER_KEYS[bv])

@@ -9,12 +9,24 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-06.1"
+VERSION = "intent-2026-12-08.2"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
                 "date": {"v_budget_daily", "v_campaign_spend"}, "start_date": {"v_campaigns"},
                 "end_date": {"v_campaigns"}}
+# When orders are joined, the period anchors on ordered_at unless the question
+# names another event. "결제일" means payment date only. Session and campaign
+# target questions may anchor on their own date or on the order date (R17).
+EVENT_DATES = ((re.compile(r"결제일"), {"paid_at"}),
+               (re.compile(r"세션"), {"session_date", "ordered_at"}),
+               (re.compile(r"대상\s*지정|지정일"), {"targeted_at", "ordered_at"}))
+# Dimensions a revenue query may join without duplicating payments: each order row
+# points to at most one of them (view -> (parent view, parent's foreign key)).
+# App sessions are excluded because several sessions may link to one order.
+REVENUE_DIMENSIONS = {"v_stores": ("v_orders", "store_id"), "v_customers": ("v_orders", "customer_id"),
+                      "v_campaign_targets": ("v_orders", "campaign_target_id"),
+                      "v_campaigns": ("v_campaign_targets", "campaign_id")}
 CHANNEL_TABLES = {"v_orders", "v_app_sessions", "v_campaign_targets", "v_campaigns", "v_campaign_spend", "v_budget_daily"}
 PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|금년|"
                     r"(?<!\d)20\d{2}(?!\d)|\d+\s*(?:일|주|월|개월|년|분기)|상반기|하반기")
@@ -119,9 +131,9 @@ def _store_joined(select, predicates, sources, required_alias=None):
 def _revenue_order(select, predicates, sources):
     if list(sources.values()).count("v_orders") != 1 or list(sources.values()).count("v_payments") != 1:
         return None
-    if any(name not in {"v_orders", "v_payments", "v_stores", "v_customers"} for name in sources.values()):
+    if any(name not in {"v_orders", "v_payments"} | set(REVENUE_DIMENSIONS) for name in sources.values()):
         return None
-    if any(list(sources.values()).count(name) > 1 for name in ("v_stores", "v_customers")):
+    if any(list(sources.values()).count(name) > 1 for name in REVENUE_DIMENSIONS):
         return None
     links = []
     candidates = list(predicates)
@@ -139,12 +151,15 @@ def _revenue_order(select, predicates, sources):
     for order_alias, payment_alias in links:
         valid_dimensions = True
         for alias, table in sources.items():
-            if table not in {"v_stores", "v_customers"}:
+            if table not in REVENUE_DIMENSIONS:
                 continue
-            foreign_key = "store_id" if table == "v_stores" else "customer_id"
+            parent_table, foreign_key = REVENUE_DIMENSIONS[table]
+            parents = [a for a, t in sources.items() if t == parent_table]
+            if parent_table == "v_orders":
+                parents = [order_alias]
             connected = any(isinstance(p, exp.EQ) and any(
                 isinstance(left, exp.Column) and left.table.lower() == alias and left.name.lower() == "id"
-                and isinstance(right, exp.Column) and right.table.lower() == order_alias and right.name.lower() == foreign_key
+                and isinstance(right, exp.Column) and right.table.lower() in parents and right.name.lower() == foreign_key
                 for left, right in ((p.this, p.expression), (p.expression, p.this))) for p in candidates)
             if not connected:
                 valid_dimensions = False
@@ -179,9 +194,10 @@ def _date_bounds(predicates, start, end, sources, question, required_alias=None)
             continue
         if not _column(col, col.name.lower(), sources, DATE_SOURCES[col.name.lower()]):
             continue
-        if "결제일" in question and col.name.lower() != "paid_at":
+        allowed = next((cols for word, cols in EVENT_DATES if word.search(question or "")), None)
+        if allowed is not None and col.name.lower() not in allowed:
             continue
-        if "결제일" not in question and "v_orders" in sources.values() and col.name.lower() != "ordered_at":
+        if allowed is None and "v_orders" in sources.values() and col.name.lower() != "ordered_at":
             continue
         if required_alias and col.name.lower() == "ordered_at" and col.table.lower() != required_alias:
             continue
