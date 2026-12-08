@@ -52,13 +52,33 @@ def numbers_in(text: str) -> set[str]:
     return {raw.replace(",", "") for raw in NUM.findall(text or "")}
 
 
+def _roundings(v: Decimal) -> set[str]:
+    """v를 정수·소수 1~3자리로 반올림(half-up)하거나 내림한 표기. 끝의 0은 떼어도 같다."""
+    out = set()
+    for places in range(4):
+        q = Decimal(1).scaleb(-places)
+        for mode in (ROUND_HALF_UP, ROUND_FLOOR):
+            s = format(v.quantize(q, rounding=mode), "f")
+            out.add(s)
+            if "." in s:
+                out.add(s.rstrip("0").rstrip("."))
+    return out
+
+
 def _expand(nums):
-    """반올림·소수 자리 표기도 같은 근거로 인정한다."""
+    """반올림·소수 자리 표기도 같은 근거로 인정한다. 소수(비율)는 ×100한 백분율 표기도 인정한다.
+    G5b: 평균의 긴 소수(예: 123.4567 → 123.457)와 0.6898 → 68.98%가 근거 없는 숫자로 보류되던 오탐."""
     out = set(nums)
     for n in nums:
-        if "." in n:
-            v = float(n)
-            out |= {str(round(v)), str(int(v)), f"{v:.1f}", f"{v:.2f}", n.rstrip("0").rstrip(".")}
+        if "." not in n:
+            continue
+        try:
+            v = Decimal(n)
+        except InvalidOperation:
+            continue
+        out |= _roundings(v)
+        if abs(v) < 10:
+            out |= _roundings(v * 100)
     return out
 
 
@@ -69,7 +89,34 @@ def _drop_dates(text: str) -> str:
     """답의 기준 문장에 쓴 날짜(예: 지난달 2026-10-01~2026-10-31)는 수치 근거 검사에서 뺀다.
     모델이 '지난달'의 마지막 날처럼 계산한 날짜가 근거 없는 숫자로 보류되던 오탐(2026-11-29 agg-004)."""
     ok = lambda m: 1 <= int(m[3]) <= 12 and 1 <= int(m[4]) <= 31
-    return DATE.sub(lambda m: " " if ok(m) else m[0], text or "")
+    text = DATE.sub(lambda m: " " if ok(m) else m[0], text or "")
+    # 한국어 날짜: "2025년 3월 1일부터 4월 1일 전까지"(G5b agg-ratio-005 등). 연도는 1900~2100, 월·일은 범위 안만.
+    text = KO_DAY.sub(lambda m: " " if 1 <= int(m[1]) <= 12 and 1 <= int(m[2]) <= 31 else m[0], text)
+    text = KO_MONTH.sub(lambda m: " " if 1 <= int(m[1]) <= 12 else m[0], text)
+    return KO_YEAR.sub(lambda m: " " if 1900 <= int(m[1]) <= 2100 else m[0], text)
+
+
+KO_YEAR = re.compile(r"(?<![\d.,])(\d{4})\s*년(?!\s*[치간])")
+KO_MONTH = re.compile(r"(?<![\d.,])(\d{1,2})\s*월(?![\d])")
+KO_DAY = re.compile(r"(?<![\d.,])(\d{1,2})\s*월\s*(\d{1,2})\s*일")
+
+# 고객 보호 기준 문구: 도구가 "고객 5명 미만인 그룹은 제외되었다"고 알려 주면 모델이 그대로 옮긴다(G5b, 출력 게이트
+# 보류의 최다 원인). 기준값 5는 결과 표가 아니라 정책에서 온 숫자다. 기준값과 같은 숫자를 "명 미만·이상"과 함께
+# 쓴 경우만 뺀다. "주문 5건"처럼 다른 맥락의 5는 그대로 검사한다.
+PRIVACY_K = 5
+PRIVACY_RULE = re.compile(rf"(?<![\d.,])(?:{PRIVACY_K}\s*명\s*(?:미만|이상|보다\s*적)|[<＜]\s*{PRIVACY_K}(?![\d.]))")
+
+# 순위 표기: "1위", "2번째", "3등". 결과 행의 위치이지 결과 값이 아니다. 행 수 이하만 인정한다.
+ORDINAL = re.compile(r"(?<![\d.,])(\d{1,3})\s*(?:위|번째|등(?!급))")
+
+# 비율 계산식의 100: "×100", "* 100", "100을 곱해", "100분율"(G5b agg-ratio-006).
+PERCENT_FORMULA = re.compile(r"[×xX*]\s*100(?![\d.,])|(?<![\d.,])100\s*(?:을|를)?\s*곱|(?<![\d.,])100\s*분율")
+
+
+def _drop_policy_numbers(text: str, row_count: int) -> str:
+    text = PRIVACY_RULE.sub(" ", text)
+    text = PERCENT_FORMULA.sub(" ", text)
+    return ORDINAL.sub(lambda m: " " if 1 <= int(m[1]) <= row_count else m[0], text)
 
 
 # --- 억·만 단위 금액(§11 R4) ------------------------------------------------------------------
@@ -120,9 +167,11 @@ def amount_matches(amount: Amount, value) -> bool:
     return a in {q.to_integral_value(ROUND_FLOOR) * amount.step, q.to_integral_value(ROUND_HALF_UP) * amount.step}
 
 
-def output_gate(answer: str, seen: set[str], question: str = "") -> list[str]:
+def output_gate(answer: str, seen: set[str], question: str = "", row_count: int | None = None) -> list[str]:
+    """답의 숫자 중 근거(seen: 결과 표의 숫자)와 질문에 없는 것. 날짜, 고객 보호 기준(5명), 비율 계산식의 100,
+    행 수 이하의 순위(1위·2번째)는 결과 값이 아니라서 검사하지 않는다. row_count를 모르면 순위는 10위까지 본다."""
     allowed = _expand(seen) | numbers_in(question)
-    text = _drop_dates(answer)
+    text = _drop_policy_numbers(_drop_dates(answer), 10 if row_count is None else row_count)
     values = []
     for n in allowed:
         try:

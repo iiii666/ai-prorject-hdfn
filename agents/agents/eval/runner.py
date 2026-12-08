@@ -20,7 +20,7 @@ from ..harness.core import CONFIG, Runtime, run
 from ..harness.fake_model import DemoModel, FakeClient
 from ..harness.policy import input_gate
 from ..harness.session import AgentState
-from ..sql_agent import verify_answer
+from ..sql_agent import privacy_filtered, verify_answer
 from ..privacy import protect, PRIVACY_POLICY_VERSION
 from ..intent import VERSION as INTENT_POLICY_VERSION, check_intent, answers_from_events
 from ..sqlguard import ALLOWED_VIEWS, check as check_sql
@@ -229,7 +229,7 @@ def _record(task, s: AgentState, tools: SqlTools, store: MemoryStore):
         r = store.get_result(tools.results[-1])
         executed_sql = r["sql"]
         result = {"columns": r["columns"], "rows": r["rows"], "truncated": r["truncated"],
-                  "privacy_filtered": protect(r["sql"]).applied,
+                  "privacy_filtered": privacy_filtered(r),
                   "intent_check": check_intent(s.question, r["sql"], answers_from_events(s.events))}
     blocked = s.stop_reason == "차단" or any(e.get("approved") is False for e in s.events)
     return {"answer": s.answer, "stop_reason": s.stop_reason, "turns": s.turns,

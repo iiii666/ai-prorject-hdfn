@@ -7,7 +7,7 @@ from ..db import SqlError
 from ..harness.policy import mask_small_groups
 from ..harness.session import preview
 from ..sqlguard import ALLOWED_VIEWS, check
-from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION
+from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION, without_threshold
 from ..intent import check_intent
 from ..store import PrivacyLimit
 
@@ -239,6 +239,8 @@ class SqlTools:
         intent = check_intent(self.question, protected.sql, self.answers)
         metadata = {"intent_check": intent, "privacy_cached": bool(lease and lease["cached"]),
                     "privacy_cached_at": lease.get("created_at") if lease and lease["cached"] else None}
+        if protected.applied and not rows:
+            metadata["privacy_masked"] = self._privacy_masked(protected.sql)
         rid = self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
         self.store.audit(self.sid, protected.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
         self.last_result_id = rid
@@ -249,7 +251,13 @@ class SqlTools:
             out["note"] += " 질문의 기간·점포·채널 조건이 적용됐는지 확인하지 못했다. 이 결과를 질문의 최종 답으로 단정하지 않는다."
         if protected.applied:
             out["privacy_filtered"] = True
-            out["note"] += (" 고객 5명 미만인 그룹은 제외되었다. 결과가 없더라도 원본 데이터가 없다는 뜻은 아니다.")
+            hidden = metadata.get("privacy_masked")
+            if hidden is False:
+                out["note"] += " 조건에 맞는 데이터가 없다(고객 보호 기준으로 가려진 그룹은 없다)."
+            elif hidden:
+                out["note"] += " 조건에 맞는 그룹이 모두 고객 5명 미만이라 공개할 수 없다."
+            else:
+                out["note"] += " 고객 5명 미만인 그룹은 제외되었다. 결과가 없더라도 원본 데이터가 없다는 뜻은 아니다."
         if metadata["privacy_cached"]:
             out["privacy_cached"] = True
             out["note"] += " 반복 조회 보호를 위해 이전 결과를 재사용했다."
@@ -257,6 +265,18 @@ class SqlTools:
             out["masked_groups"] = masked
             out["note"] += f" 고객 수 5 미만 그룹 {masked}개는 값을 가렸다(<5)."
         return out
+
+    def _privacy_masked(self, sql):
+        """0행 결과가 고객 보호 기준으로 가려진 것인지(True), 원본부터 비었는지(False), 모르는지(None).
+        사용자 결정(G5b): 1~4명이 있다는 사실은 드러나도 되지만, 확인 쿼리의 값(건수 등)은 답·이벤트·감사
+        기록 어디에도 남기지 않고 비었는지 여부만 쓴다."""
+        check_sql = without_threshold(sql)
+        if check_sql is None:
+            return False  # 보호 조건이 없는 SQL은 0행이면 원본도 0행이다
+        try:
+            return bool(self.db.run_readonly(check_sql, limit=1, timeout_ms=5000)["rows"])
+        except Exception:
+            return None
 
     def warm(self):
         """서비스 시작 때 메타데이터 캐시를 채운다(첫 질문의 지연을 줄인다)."""
