@@ -11,6 +11,7 @@
     "db:seed": "node server/seed.mjs",
     "db:demo": "node scripts/seed-agent-demo.mjs",
     "test": "node scripts/test.mjs",
+    "eval:schema": "node scripts/eval-schema.mjs",
     "test:pg": "node --test --test-concurrency=1 tests/postgres.integration.mjs tests/workspace.test.mjs tests/investigation.test.mjs tests/task-investigations.test.mjs tests/task-workflow.test.mjs"
   },
   "dependencies": {

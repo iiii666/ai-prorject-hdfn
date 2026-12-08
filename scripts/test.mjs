@@ -14,6 +14,7 @@ const p = spawn(
     "tests/column-lineage.test.mjs",
     "tests/impact.test.mjs",
     "tests/schema-change.test.mjs",
+    "tests/schema-eval.test.mjs",
   ],
   {
     stdio: "inherit",

@@ -259,7 +259,8 @@ const reportSchema = {
     },
   },
 };
-export async function openAI(system, input, schema, fetcher = fetch) {
+// meta (optional) receives the token usage the API reports, for cost tracking.
+export async function openAI(system, input, schema, fetcher = fetch, meta = null) {
   let response;
   try {
     response = await fetcher("https://api.openai.com/v1/responses", {
@@ -309,6 +310,7 @@ export async function openAI(system, input, schema, fetcher = fetch) {
       content.some((c) => c.type === "refusal")
     )
       throw Error();
+    if (meta) meta.usage = result.usage || null;
     data = JSON.parse(
       content
         .filter((c) => c.type === "output_text")
