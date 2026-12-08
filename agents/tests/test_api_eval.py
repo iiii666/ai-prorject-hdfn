@@ -35,6 +35,23 @@ def test_tasksets():
     assert v1["n"] == 25 and v1["types"]["집계"] == 8
 
 
+def test_taskset_coverage():
+    c, _, _ = client()
+    cov = c.get("/lab/eval/tasksets/sql_v2/coverage").json()
+    assert cov["taskset"] == "sql_v2" and cov["n"] == 80 and cov["unmet"] == []
+    assert {r["name"] for r in cov["joins"]} >= {"예산×매출", "주문×결제"}
+    assert c.get("/lab/eval/tasksets/nope/coverage").status_code == 400
+
+
+def test_rows_keep_fact_recall_and_failure_stage():
+    c, svc, _ = client()
+    run = start(c, svc)
+    rows = {r["task_id"]: r for r in run["results"]}
+    assert rows["agg-001"]["failure_stage"] == "ok" and rows["agg-001"]["fact_recall"] == 1.0
+    assert all("failure_stage" in r and "facts_missing" in r for r in rows.values())
+    assert "failure_stages" in run["summary"] and "fact_recall" in run["summary"]
+
+
 def test_create_without_confirm_only_estimates():
     c, _, store = client()
     r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo"})

@@ -424,7 +424,7 @@ def qualify(judge, labels, repeats=3):
 | 2 | G2a | 스키마 v2, 검수1·⑦ 자동 검사, `tags.views/join_pairs` 자동 계산, `golden check`·`golden stats` CLI | `sql_v1`을 v2로 옮기고 검사를 돌린다. agg-002·agg-008이 변별력 검사에 걸리는 것을 확인한다 | 0 |
 | 3 | G2b | 픽스처 2차 보강(조인 키, 값 다양화, 0원 고객), 마트 정의 CTE, 정의 대조·오답 정의 구분 검사, `lineage`·`distractor_sql`, 메타데이터 사본과 `eval_metadata` 설정 | v1 문항이 모두 검사를 통과한다. 메타데이터를 켠 demo 기준선을 새로 저장한다 | 0 |
 | 4 | G4 | 용어집을 넣은 후보 생성, 검수2·검수3, 오너별 검수 큐 UI, 커버리지 쿼터를 채운 80문항 | 유형·커버리지 쿼터를 모두 충족하고 사람 검수를 마친 `sql_v2.jsonl` | 약 $2~4 (후보 약 200건 + 판정 + 교차 SQL) |
-| 5 | G3 | `expected_facts` 자동 생성, fact_recall, failure_stage(`definition` 포함), 점수판·실패 원인·커버리지 UI | demo 모드에서 새 지표와 커버리지 패널이 보인다 | 0 |
+| 5 | G3 ✅ | `expected_facts` 자동 생성, fact_recall, failure_stage(`definition` 포함), 점수판·실패 원인·커버리지 UI | demo 모드에서 새 지표와 커버리지 패널이 보인다 | 0 |
 | 6 | G5 | 사람 라벨 40건, kappa 자격 게이트, groundedness·correctness, McNemar 회귀, 메타데이터 on/off 비교 | live 평가에 판정자 배지·kappa·메타데이터 효과가 표시된다 | live 1회당 약 $2~4, 비교 실행 1회 추가 |
 
 ### 9.1 커버리지·리니지 반영에 따른 영향도
@@ -593,6 +593,11 @@ def qualify(judge, labels, repeats=3):
   - `harness/policy.py`에 `amounts_in`·`amount_matches`를 두었다. "114억 4,680만 6천원", "960만원", "1.2억", "2천만"처럼 조·억·만(앞에 천·백 가능)이 붙은 수를 값과 마지막 자리 단위(step)로 바꾼다. 단위 표기는 정답 값을 step으로 내림하거나 반올림한 값일 때만 맞다. 11,446,806,000에 "114억"·"약 114.5억"은 맞고 "115억"·"1조"는 틀리다. 단위 없는 숫자는 예전 규칙 그대로다.
   - 출력 게이트(에이전트 동작), fact_recall, 규칙 판정기(출력 게이트를 거친다)가 같은 함수를 쓴다. 에이전트가 단위로 답해도 더는 보류되지 않는다. 질문에 나온 단위 금액은 답에 다시 써도 된다.
   - demo 기준선을 새로 저장했다: sql_v1 13/25(전과 같음), sql_v2 8/80. 이전 채점 기준의 sql_v1 demo 기준선 파일은 지웠다.
+- 2026-12-08 G3 ③ AI 에이전트 탭 UI. **G3 완료.**
+  - 저장: `lab_eval_results`에 `fact_recall`·`facts_missing`·`failure_stage` 컬럼을 더했다(마이그레이션 `007_eval_g3.sql`). 이전 실행의 행은 비어 있고 화면은 빈칸으로 보인다.
+  - API: `GET /lab/eval/tasksets/{name}/coverage`가 `golden stats`와 같은 커버리지 표를 돌려준다.
+  - 화면(`src/lab/AgentEval.tsx`): 점수판에 사실 재현율(기준선 대비 변화 포함), 실패 원인 카드(원인·문항 수·고칠 곳, §4.3 표), 사례 표의 원인 열과 펼친 행의 사실 재현율·빠진 사실, 태스크셋을 고르면 바뀌는 커버리지 패널(뷰·조인 조합·리니지 도메인, 미충족 칸 표시)을 붙였다.
+  - 확인: 원격 DB를 쓰지 않도록 node 서버는 메모리 고정 데이터 모드, 에이전트 서비스는 임시 PG로 띄워 빌드한 화면에서 sql_v2 demo를 실행했다. 커버리지 "모든 칸 충족", 실패 원인 sql 56·no_data 8·refusal 7·clarify 1, 사례 표 원인 열이 보였다. 사실 재현율은 demo가 맞힌 집계 문항이 없어 "-"다.
 
 ## 10. 위험과 대응
 

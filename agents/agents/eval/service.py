@@ -33,6 +33,15 @@ class EvalService:
             out.append({"name": name, "n": len(tasks), "types": dict(Counter(t["type"] for t in tasks))})
         return out
 
+    def coverage(self, name):
+        """태스크셋의 커버리지 표(뷰·조인 조합·리니지 도메인, 설계 §3 ①). DB가 필요 없다."""
+        from .golden.stats import coverage
+        try:
+            tasks = load_taskset(name)
+        except ValueError as e:
+            raise BadRequest(str(e))
+        return {"taskset": name, **coverage(tasks)}
+
     # --- 실행 ---------------------------------------------------------------------------
     def create(self, taskset, mode="demo", overrides=None, confirm=False, only=None):
         if current_principal().role != "admin" and (overrides or {}).get("instructions"):

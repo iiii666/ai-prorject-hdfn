@@ -32,6 +32,10 @@ def mount(app: FastAPI, svc, ApiError):
     def tasksets():
         return {"tasksets": svc.tasksets()}
 
+    @app.get("/lab/eval/tasksets/{name}/coverage")
+    def coverage(name: str):
+        return call(svc.coverage, name)
+
     @app.post("/lab/eval/runs")
     def create_run(body: RunBody):
         out = call(svc.create, body.taskset, body.mode, body.config_overrides, body.confirm, body.only)

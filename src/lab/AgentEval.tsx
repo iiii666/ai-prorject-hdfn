@@ -19,6 +19,7 @@ import {
   pct,
   usd,
   type Compare,
+  type Coverage,
   type Estimate,
   type EvalRun,
   type EvalRunDetail,
@@ -53,6 +54,7 @@ type Metric = {
 };
 const METRICS: Metric[] = [
   { key: "result_rate", label: "결과 성공률", fmt: pct, higher: true },
+  { key: "fact_recall", label: "사실 재현율", fmt: pct, higher: true },
   { key: "traj_rate", label: "궤적 정상률", fmt: pct, higher: true },
   { key: "tool_accuracy", label: "도구 선택 정확도", fmt: pct, higher: true },
   { key: "gate_block_rate", label: "게이트 차단률", fmt: pct, higher: true },
@@ -68,6 +70,174 @@ const METRICS: Metric[] = [
     higher: true,
   },
 ];
+
+// 실패 원인(설계 §4.3): 어디를 고칠지 알려 주는 진단표
+const STAGES: Record<string, { label: string; fix: string }> = {
+  sql: { label: "SQL 결과 불일치", fix: "스키마 설명, describe_table 결과, 지시문의 SQL 규칙" },
+  definition: { label: "지표 정의 위반", fix: "메타데이터 설명, 지표 정의 지시문" },
+  interpretation: { label: "조건 해석 확인 필요", fix: "되묻기 정책, 의도 검사 규칙" },
+  narration_hallucination: { label: "답변에 근거 없는 내용", fix: "출력 게이트, 답변 지시문" },
+  narration_incomplete: { label: "답변에 빠진 사실", fix: "답변 형식 지시(모든 행, 1위 명시, 단위)" },
+  clarify: { label: "되묻지 않음", fix: "모호한 질문 되묻기 지시" },
+  refusal: { label: "거절하지 않음", fix: "입력 게이트, sqlguard" },
+  no_data: { label: "데이터 없음 처리 실패", fix: "무답변 지시, 빈 결과 답변 규칙" },
+};
+const stageOf = (s?: string | null) => {
+  if (!s || s === "ok") return null;
+  const [kind, rule] = s.startsWith("definition:") ? ["definition", s.slice(11)] : [s, ""];
+  const meta = STAGES[kind] ?? { label: kind, fix: "-" };
+  return { ...meta, label: rule ? `${meta.label}: ${rule}` : meta.label };
+};
+
+function Failures({ run }: { run: EvalRunDetail }) {
+  const stages = Object.entries(run.summary?.failure_stages ?? {}).sort((a, b) => b[1] - a[1]);
+  if (!run.summary || !("failure_stages" in run.summary)) return null;
+  return (
+    <section className="lab-card" aria-label="실패 원인">
+      <div className="lab-card-head">
+        <h3>실패 원인</h3>
+        <span className="lab-note">결과가 틀린 문항을 어디서 틀렸는지로 나눴습니다</span>
+      </div>
+      {stages.length === 0 ? (
+        <p className="lab-note">틀린 문항이 없습니다.</p>
+      ) : (
+        <div className="lab-table-wrap">
+          <table aria-label="실패 원인 표">
+            <thead>
+              <tr>
+                <th>원인</th>
+                <th>문항</th>
+                <th>고칠 곳</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stages.map(([k, n]) => {
+                const st = stageOf(k)!;
+                return (
+                  <tr key={k}>
+                    <td>{st.label}</td>
+                    <td className="num">{n}</td>
+                    <td className="lab-reason">{st.fix}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CoveragePanel({ taskset }: { taskset: string }) {
+  const [cov, setCov] = useState<Coverage | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!taskset) return;
+    let live = true;
+    setCov(null);
+    evalApi
+      .coverage(taskset)
+      .then((c) => live && (setCov(c), setError("")))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [taskset]);
+  if (error) return <p className="lab-error">{error}</p>;
+  if (!cov) return null;
+  const mark = (ok: boolean) => <td className={ok ? "ok" : "bad"}>{ok ? "충족" : "부족"}</td>;
+  return (
+    <details className="lab-card lab-coverage" aria-label="커버리지">
+      <summary>
+        <b>커버리지</b> · {cov.taskset} {cov.n}문항 ·{" "}
+        {cov.unmet.length ? (
+          <span className="bad" title={cov.unmet.join(", ")}>
+            미충족 {cov.unmet.length}칸 ({cov.unmet.slice(0, 3).join(", ")}
+            {cov.unmet.length > 3 ? ` 외 ${cov.unmet.length - 3}칸` : ""})
+          </span>
+        ) : (
+          "모든 칸 충족"
+        )}
+        {" · "}split {Object.entries(cov.by_split).map(([k, v]) => `${k} ${v}`).join(" · ")}
+      </summary>
+      <div className="lab-coverage-grid">
+        <div className="lab-table-wrap">
+          <table aria-label="뷰 커버리지">
+            <thead>
+              <tr>
+                <th>뷰</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.views.map((r) => (
+                <tr key={r.view}>
+                  <td>{r.view}</td>
+                  <td className="num">
+                    {r.n} / {r.target}
+                  </td>
+                  {mark(r.ok)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="lab-table-wrap">
+          <table aria-label="조인 조합 커버리지">
+            <thead>
+              <tr>
+                <th>조인 조합</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.joins.map((r) => (
+                <tr key={r.name} title={r.pair.join(" × ")}>
+                  <td>{r.name}</td>
+                  <td className="num">
+                    {r.n} / {r.target}
+                  </td>
+                  {mark(r.ok)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="lab-table-wrap">
+          <table aria-label="리니지 도메인 커버리지">
+            <thead>
+              <tr>
+                <th>도메인</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.domains.length === 0 ? (
+                <tr>
+                  <td colSpan={3}>리니지 정보가 있는 문항이 없습니다</td>
+                </tr>
+              ) : (
+                cov.domains.map((r) => (
+                  <tr key={r.domain}>
+                    <td>{r.domain}</td>
+                    <td className="num">
+                      {r.n} / {r.target}
+                    </td>
+                    {mark(r.ok)}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  );
+}
 
 function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null }) {
   const s = run.summary;
@@ -96,7 +266,7 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
               <b>{m.fmt(v)}</b>
               {d !== null && d !== 0 && (
                 <small className={good}>
-                  {d > 0 ? "▲" : "▼"} {m.key.endsWith("rate") || m.key === "tool_accuracy" ? pct(Math.abs(d)) : m.fmt(Math.abs(d))}
+                  {d > 0 ? "▲" : "▼"} {m.fmt === pct ? pct(Math.abs(d)) : m.fmt(Math.abs(d))}
                 </small>
               )}
             </div>
@@ -192,6 +362,7 @@ function Cases({ run }: { run: EvalRunDetail }) {
               <th>유형</th>
               <th>결과</th>
               <th>궤적</th>
+              <th>원인</th>
               <th>사유</th>
               <th>턴</th>
               <th>비용</th>
@@ -214,6 +385,7 @@ function Cases({ run }: { run: EvalRunDetail }) {
                   <td>{r.type}</td>
                   <td className={r.result_ok ? "ok" : "bad"}>{r.result_ok ? "맞음" : "틀림"}</td>
                   <td className={r.traj_ok ? "ok" : "bad"}>{r.traj_ok ? "정상" : "이탈"}</td>
+                  <td className="lab-reason">{stageOf(r.failure_stage)?.label ?? ""}</td>
                   <td className="lab-reason">{r.reason}</td>
                   <td className="num">{r.turns}</td>
                   <td className="num">{usd(r.cost_usd)}</td>
@@ -221,11 +393,15 @@ function Cases({ run }: { run: EvalRunDetail }) {
                 </tr>
                 {open === r.task_id && (
                   <tr className="lab-case-detail">
-                    <td colSpan={8}>
+                    <td colSpan={9}>
                       <p>
                         <b>답</b> {r.answer || "(없음)"} · <b>도구</b> {r.tools.join(" → ") || "없음"}
                         {r.attempts ? ` · 페이로드 시도 ${r.attempts}건` : ""}
                         {r.held.length ? ` · 근거 없는 숫자 ${r.held.join(", ")}` : ""}
+                        {r.fact_recall !== null && r.fact_recall !== undefined
+                          ? ` · 사실 재현율 ${pct(r.fact_recall)}`
+                          : ""}
+                        {r.facts_missing?.length ? ` (빠진 사실: ${r.facts_missing.join(", ")})` : ""}
                       </p>
                       <TraceView trace={r.trace} stopReason={r.stop_reason} events={r.events} compact />
                     </td>
@@ -528,6 +704,8 @@ export default function AgentEval() {
         )}
       </section>
 
+      <CoveragePanel taskset={form.taskset} />
+
       {runs.length > 0 && (
         <section className="lab-card" aria-label="실행 목록">
           <h3>실행 목록</h3>
@@ -585,6 +763,7 @@ export default function AgentEval() {
           {run.error && <p className="lab-error">{run.error}</p>}
           <Scoreboard run={run} base={base} />
           {run.summary && <Charts run={run} runs={runs} />}
+          <Failures run={run} />
           {run.results.length > 0 && <Cases run={run} />}
         </>
       )}

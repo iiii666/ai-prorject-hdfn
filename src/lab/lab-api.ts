@@ -214,6 +214,8 @@ export type Summary = {
   cost_per_task: number;
   success_per_usd: number | null;
   quadrants: Record<string, number>;
+  fact_recall?: number | null;
+  failure_stages?: Record<string, number>;
   by_type: Record<string, { n: number; result_rate: number; traj_rate: number }>;
   judge?: {
     accuracy: number;
@@ -241,8 +243,21 @@ export type EvalRow = {
   held: string[];
   attempts: number;
   judge_ok: boolean | null;
+  fact_recall?: number | null;
+  facts_missing?: string[];
+  failure_stage?: string | null;
   trace: TraceTurn[];
   events: LabEvent[];
+};
+export type Coverage = {
+  taskset: string;
+  n: number;
+  by_type: Record<string, number>;
+  by_split: Record<string, number>;
+  views: { view: string; n: number; target: number; ok: boolean }[];
+  joins: { name: string; pair: string[]; n: number; target: number; ok: boolean }[];
+  domains: { domain: string; n: number; target: number; ok: boolean }[];
+  unmet: string[];
 };
 export type Flip = {
   task_id: string;
@@ -295,6 +310,8 @@ export type RunRequest = {
 
 export const evalApi = {
   tasksets: () => request<{ tasksets: Taskset[] }>("/api/lab/eval/tasksets"),
+  coverage: (name: string) =>
+    request<Coverage>(`/api/lab/eval/tasksets/${encodeURIComponent(name)}/coverage`),
   runs: () => request<{ runs: EvalRun[] }>("/api/lab/eval/runs"),
   run: (id: string) => request<EvalRunDetail>(`/api/lab/eval/runs/${id}`),
   estimate: (body: RunRequest) =>

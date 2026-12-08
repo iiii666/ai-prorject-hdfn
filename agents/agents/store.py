@@ -29,7 +29,8 @@ def now():
 
 EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-               "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
+               "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed",
+               "fact_recall", "facts_missing", "failure_stage")
 RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
             "cost_usd", "error", "started_at", "finished_at", "worker_id", "heartbeat_at", "cancel_requested")
 
@@ -542,15 +543,17 @@ class PgStore:
         self.db.execute(
             "INSERT INTO lab_eval_results(run_id, task_id, type, question, answer, result_ok, traj_ok, reason,"
             " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events,"
-            " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed,"
+            " fact_recall, facts_missing, failure_stage)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (rid, r["task_id"], r["type"], r["question"], r["answer"], bool(r["result_ok"]), bool(r["traj_ok"]),
              r["reason"], r["stop_reason"], r["quadrant"], r["turns"] or 0, r["tokens"] or 0,
              r["cost_usd"] or 0, r["ms"] or 0, json.dumps(r["tools"] or []), json.dumps(r["held"] or []),
              r["attempts"] or 0, r["judge_ok"], json.dumps(r["trace"] or [], ensure_ascii=False, default=str),
              json.dumps(r["events"] or [], ensure_ascii=False, default=str), r["sql_ok"], r["executed_sql"],
              json.dumps(r["sql_result"], ensure_ascii=False, default=str) if r["sql_result"] is not None else None,
-             r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0))
+             r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0,
+             r["fact_recall"], json.dumps(r["facts_missing"] or [], ensure_ascii=False), r["failure_stage"]))
 
     @staticmethod
     def _run(r):
@@ -578,9 +581,7 @@ class PgStore:
 
     def eval_results(self, rid):
         self.get_run(rid)
-        cols = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
-                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-                "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
+        cols = EVAL_FIELDS
         rows = self.db.query(f"SELECT {', '.join(cols)} FROM lab_eval_results WHERE run_id=%s ORDER BY id", (rid,))
         return [dict(zip(cols, r)) for r in rows]
 

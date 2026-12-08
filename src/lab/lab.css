@@ -662,6 +662,21 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
+.lab-coverage summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #4f6688;
+}
+.lab-coverage summary .bad {
+  color: #c2413b;
+  font-weight: 700;
+}
+.lab-coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
 .lab-table-wrap.tall {
   max-height: 560px;
 }
