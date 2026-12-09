@@ -373,3 +373,78 @@ export const evalApi = {
 };
 export const pct = (v: number | null | undefined) =>
   v === null || v === undefined ? "-" : `${Math.round(v * 1000) / 10}%`;
+
+// --- 운영 평가(docs/agent-lab/ONLINE-EVAL-DESIGN.md) ---------------------------------------
+export type OnlineBehavior = "답함" | "되물음" | "거절" | "데이터 없음" | "대체 문구" | "중단";
+export type OnlineScorer = "rules" | "llm";
+export type OnlineVerdict = "justified" | "unjustified" | "unknown";
+export type OnlineCase = {
+  id: string;
+  session_id: string;
+  scorer: OnlineScorer;
+  session_mode: string;
+  question: string;
+  answer: string | null;
+  raw_answer: string | null;
+  behavior: OnlineBehavior;
+  groundedness: number | null;
+  relevancy: number | null;
+  recheck: { verdict: OnlineVerdict; reason: string } | null;
+  detail: {
+    sql?: string | null;
+    groundedness?: { reason?: string; unsupported?: string[]; claims?: number };
+    relevancy?: { guessed_question?: string; method?: string };
+  };
+  cost_usd: number;
+  golden_candidate: boolean;
+  session_at: string;
+};
+export type OnlineDay = { day: string; n: number; groundedness: number | null; relevancy: number | null; low: number };
+export type OnlineSummary = {
+  days: number;
+  n: number;
+  groundedness: number | null;
+  relevancy: number | null;
+  by_scorer: Record<OnlineScorer, number>;
+  behaviors: Record<OnlineBehavior, number>;
+  behavior_rates: Record<OnlineBehavior, number | null>;
+  confusion: Record<string, Record<OnlineVerdict, number>>;
+  low: number;
+  cost_usd: number;
+  daily: OnlineDay[];
+};
+export type OnlinePlan = {
+  confirm_required: boolean;
+  scorer: OnlineScorer;
+  days: number;
+  rate: number;
+  max_n: number;
+  eligible: number;
+  picked: number;
+  estimate_usd: number;
+  cost_limit_usd: number;
+  evaluated?: number;
+  cost_usd?: number;
+  stopped?: string | null;
+};
+export type OnlineRunRequest = { days: number; rate: number; scorer: OnlineScorer; max_n?: number };
+
+export const onlineApi = {
+  plan: (body: OnlineRunRequest) => post<OnlinePlan>("/api/lab/eval/online/runs", { ...body, confirm: false }),
+  run: (body: OnlineRunRequest) => post<OnlinePlan>("/api/lab/eval/online/runs", { ...body, confirm: true }),
+  summary: (days: number, scorer?: OnlineScorer) =>
+    request<OnlineSummary>(
+      `/api/lab/eval/online/summary?days=${days}${scorer ? `&scorer=${scorer}` : ""}`,
+    ),
+  cases: (days: number, scorer?: OnlineScorer, low = true) =>
+    request<{ cases: OnlineCase[]; n: number }>(
+      `/api/lab/eval/online/cases?days=${days}&low=${low}${scorer ? `&scorer=${scorer}` : ""}`,
+    ),
+  golden: (id: string, golden: boolean) =>
+    request<OnlineCase>(`/api/lab/eval/online/cases/${id}/golden`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ golden }),
+    }),
+  exportGolden: () => request<{ candidates: unknown[] }>("/api/lab/eval/online/golden"),
+};
