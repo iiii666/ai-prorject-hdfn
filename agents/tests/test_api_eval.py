@@ -218,3 +218,28 @@ def test_case_gold_returns_sample_gold_table():
     assert g["task_id"] == "agg-001" and g["gold_sql"] and g["gold"]["columns"] and g["gold"]["rows"]
     assert c.get(f"/lab/eval/runs/{run['id']}/cases/nope/gold").status_code == 404
     assert c.get(f"/lab/eval/runs/{run['id']}/cases/amb-001/gold").json()["gold"] is None   # 되묻기 문항은 정답 SQL이 없다
+
+
+def test_eval_has_no_cost_or_time_limit():
+    """평가 실행에는 비용·시간 한도가 없다. 예상 비용이 커도 시작을 막지 않고, 응답에도 한도 항목이 없다."""
+    s = load_settings({"OPENAI_API_KEY": "k"})
+    assert not hasattr(s, "eval_cost_limit_usd") and not hasattr(s, "eval_max_seconds")
+    c, _, _ = client(key=True)
+    est = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "live", "config_overrides": {"model": "gpt-6-astra"}}).json()["estimate"]
+    assert est["cost_usd"] > 0 and "cost_limit_usd" not in est and "time_limit_seconds" not in est
+
+
+def test_model_overrides_are_limited_to_allowed_models_and_judge_is_configurable():
+    c, _, _ = client(key=True)
+    body = {"taskset": "sql_v1", "mode": "live", "only": ONLY}
+    bad = c.post("/lab/eval/runs", json={**body, "config_overrides": {"model": "gpt-4.1"}})
+    assert bad.status_code == 400 and "gpt-6.2-sol" in bad.text            # 허용 목록 밖은 시작 전에 거절
+    bad = c.post("/lab/eval/runs", json={**body, "config_overrides": {"judge_model": "gpt-5.4-mini"}})
+    assert bad.status_code == 400
+    bad = c.post("/lab/eval/runs", json={**body, "config_overrides": {"judge_effort": "extreme"}})
+    assert bad.status_code == 400
+    ok = c.post("/lab/eval/runs", json={**body, "config_overrides": {
+        "model": "gpt-6.1-sol", "judge_model": "gpt-6.2-sol", "judge_effort": "medium"}})
+    assert ok.status_code == 200 and ok.json()["estimate"]["model"] == "gpt-6.1-sol"   # confirm 없이 예상만
+    health = c.get("/lab/health").json()
+    assert "gpt-5.6-sol" in health["allowed_models"] and health["judge_effort"] == "high"

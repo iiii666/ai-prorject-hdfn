@@ -50,12 +50,12 @@ def main(argv=None):
     from ..store import PgStore
     db = Database.from_env()
     db.migrate()
-    budget = UsageBudget(SETTINGS.eval_cost_limit_usd, SETTINGS.prices)
+    budget = UsageBudget(None, SETTINGS.prices)
     judge = None
     if a.judge:
         if a.mode == "live":
             from openai import OpenAI
-            judge = J.llm_judge(OpenAI(max_retries=0), SETTINGS.lower_model, budget=budget)
+            judge = J.llm_judge(OpenAI(max_retries=0), SETTINGS.judge_model, budget=budget)
         else:
             judge = J.rule_judge
         v = J.validate(judge)

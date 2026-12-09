@@ -15,16 +15,16 @@ from . import judge as J
 from .sample import SAMPLE_VERSION
 from .regress import config_diff, flipped, regression
 from .runner import (GRADING_VERSION, estimate, evaluate, label_contexts, list_tasksets, load_taskset, make_config,
-                     config_hash, selection_key)
+                     config_hash, selection_key, check_models)
 
 AUTO_APPROVE = "sqlguard 통과 읽기 쿼리만 자동 승인(D7) — 사람 승인 단계를 대신한다"
 
 
-def qualification_key(judge_model, labels):
+def qualification_key(judge_model, labels, effort=None):
     """판정자 자격 결과를 다시 써도 되는 조건. 판정자 모델·지시문·라벨, 정답 표를 만드는 평가 샘플과
     채점 기준(기대 사실), 자격 기준값 중 하나라도 바뀌면 키가 바뀌어 새로 검사한다."""
     parts = {"judge_model": judge_model,
-             "instructions": hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
+             "instructions": hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(), "effort": effort or J.JUDGE_EFFORT,
              "labels": J.labels_hash(labels), "dataset": SAMPLE_VERSION, "grading": GRADING_VERSION,
              "kappa_min": J.KAPPA_MIN, "flip_max": J.FLIP_MAX}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
@@ -62,8 +62,9 @@ class EvalService:
         if current_principal().role != "admin" and (overrides or {}).get("instructions"):
             raise Forbidden("지시문 변경은 관리자만 할 수 있다.")
         try:
+            check_models(overrides)
             tasks = load_taskset(taskset)
-            cfg = make_config(overrides, self.settings.lower_model)
+            cfg = make_config(overrides, self.settings.judge_model)
             cfg["privacy_window_seconds"] = self.settings.privacy_window_seconds
         except ValueError as e:
             raise BadRequest(str(e))
@@ -80,16 +81,13 @@ class EvalService:
             est = estimate(tasks, mode, cfg, self.settings.prices)
         except ValueError as e:
             raise BadRequest(str(e)) from None
-        est["cost_limit_usd"] = self.settings.eval_cost_limit_usd
         if not confirm:
             return {"confirm_required": True, "estimate": est, "taskset": taskset, "mode": mode,
                     "config_hash": config_hash(cfg, mode)}
-        if mode == "live" and est["cost_usd"] > self.settings.eval_cost_limit_usd:
-            raise BadRequest("예상 비용이 평가 전체 비용 한도를 넘는다. 문항을 줄이거나 한도를 확인한다.")
         with self.lock:
             if any(t.is_alive() for t in self.threads.values()):
                 raise TooMany("평가는 서버당 한 번에 1건만 실행한다. 진행 중인 실행이 끝난 뒤 다시 시도한다.")
-            saved_config = {k: cfg[k] for k in ("instructions", "model", "effort", "max_turns", "judge_model",
+            saved_config = {k: cfg[k] for k in ("instructions", "model", "effort", "max_turns", "judge_model", "judge_effort",
                             "judge_instructions_hash", "grading_version", "dataset", "eval_metadata")}
             saved_config.update(selection_key=key, case_ids=sorted(t["id"] for t in tasks))
             run_id = self.store.create_run(taskset, mode, saved_config, config_hash(cfg, mode),
@@ -101,11 +99,11 @@ class EvalService:
             th.start()
         return {**self.view(run_id), "estimate": est}
 
-    def _judge(self, mode, budget):
+    def _judge(self, mode, budget, cfg):
         if mode == "live":
             from openai import OpenAI
-            return J.llm_judge(self._client or OpenAI(max_retries=0), self.settings.lower_model,
-                               budget=budget, prices=self.settings.prices)
+            return J.llm_judge(self._client or OpenAI(max_retries=0), cfg["judge_model"],
+                               budget=budget, prices=self.settings.prices, effort=cfg["judge_effort"])
         return J.rule_judge
 
     def _work_as(self, principal, run_id, tasks, mode, overrides, stop):
@@ -117,11 +115,10 @@ class EvalService:
 
     def _work(self, run_id, tasks, mode, overrides, stop):
         cost = [0.0]
-        budget = UsageBudget(self.settings.eval_cost_limit_usd, self.settings.prices)
-        deadline = time.monotonic() + self.settings.eval_max_seconds
+        budget = UsageBudget(None, self.settings.prices)   # 평가 실행에는 비용·시간 한도가 없다(취소로만 멈춘다)
 
         def stopped():
-            return stop.is_set() or self.store.is_cancel_requested(run_id) or time.monotonic() >= deadline
+            return stop.is_set() or self.store.is_cancel_requested(run_id)
 
         def on_result(i, n, row):
             self.store.add_eval_result(run_id, row)
@@ -131,12 +128,13 @@ class EvalService:
                 self.step_gate.wait(20)
 
         try:
-            judge = self._judge(mode, budget)
+            cfg = make_config(overrides, self.settings.judge_model)
+            judge = self._judge(mode, budget, cfg)
             # live 판정자는 사람 라벨로 자격을 얻어야 결과에 반영된다. demo 규칙 판정기는 결정적이라 늘 반영한다.
-            qual = self._qualification(judge, stopped) if mode == "live" else None
+            qual = self._qualification(judge, stopped, cfg) if mode == "live" else None
             result = evaluate(tasks, self.db, mode, overrides, prices=self.settings.prices, client=self._client,
                               judge=judge, on_result=on_result, should_stop=stopped,
-                              judge_model=self.settings.lower_model, fingerprint_key=self.store.evaluation_key(),
+                              judge_model=cfg["judge_model"], fingerprint_key=self.store.evaluation_key(),
                               budget=budget, privacy_window_seconds=self.settings.privacy_window_seconds,
                               judge_qualified=mode != "live" or bool(qual and qual["qualified"]))
             summary = result["summary"]
@@ -152,20 +150,19 @@ class EvalService:
                 summary["cost_per_task"] = round(budget.used / summary["n"], 6)
                 summary["success_per_usd"] = (round(sum(r["result_ok"] for r in result["rows"]) / budget.used, 2)
                                                 if budget.used else None)
-            timed_out = time.monotonic() >= deadline
-            status = "failed" if timed_out or summary.get("budget_exhausted") else ("cancelled" if stopped() else "done")
+            status = "failed" if summary.get("budget_exhausted") else ("cancelled" if stopped() else "done")
             self.store.update_run(run_id, status=status, summary=summary, cost_usd=summary["cost_usd"],
-                                  error=("평가 전체 시간 한도를 넘었다" if timed_out else
-                                         "평가 비용 한도로 실행이 중단되었다" if summary.get("budget_exhausted") else None),
+                                  error=("평가 비용 한도로 실행이 중단되었다" if summary.get("budget_exhausted") else None),
                                   finished=True)
         except Exception as e:  # 실패도 기록해 화면이 원인을 보여 줄 수 있게 한다
             self.store.update_run(run_id, status="failed", cost_usd=round(budget.used, 6),
                                   error=f"{type(e).__name__}: {e}"[:500], finished=True)
 
-    def _qualification(self, judge, stopped):
+    def _qualification(self, judge, stopped, cfg=None):
+        cfg = cfg or make_config(None, self.settings.judge_model)
         # 화면에서 단 라벨 + 실제 답을 변조해 만든 오답 보충 라벨(golden/judge_labels.jsonl, 설계 §5.1)
         labels = self.store.eval_labels() + J.load_labels()
-        key = qualification_key(self.settings.lower_model, labels)
+        key = qualification_key(cfg["judge_model"], labels, cfg["judge_effort"])
         if key not in self._quals:
             # G5d: 서버를 다시 띄워도 같은 조건의 자격 결과를 다시 쓴다(비용, 실행마다 다른 kappa 방지).
             saved = self.store.get_qualification(key)
@@ -176,7 +173,7 @@ class EvalService:
             ctx = self.db.evaluation_snapshot() if hasattr(self.db, "evaluation_snapshot") else nullcontext(self.db)
             with ctx as snap:   # 평가 때처럼 정답 표·기대 사실을 판정자에 준다
                 contexts = label_contexts(labels, snap, self.store.get_run)
-            q = J.qualify(judge, labels, should_stop=stopped, contexts=contexts) | {"judge_model": self.settings.lower_model}
+            q = J.qualify(judge, labels, should_stop=stopped, contexts=contexts) | {"judge_model": cfg["judge_model"], "judge_effort": cfg["judge_effort"]}
             if stopped():
                 return q
             self.store.save_qualification(key, q)

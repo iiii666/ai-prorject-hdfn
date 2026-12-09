@@ -10,6 +10,7 @@ from .config import SETTINGS, Settings
 from .sqlguard import check
 from .store import Conflict, NotFound
 from .auth import AuthService, LOCAL, current_principal, set_principal, reset_principal
+from .eval.runner import ALLOWED_MODELS, DEFAULT_JUDGE_EFFORT
 
 COOKIE = "agent_lab_session"
 
@@ -120,6 +121,9 @@ def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None, aut
             "database": database,
             "model": settings.default_model,
             "lower_model": settings.lower_model,
+            "judge_model": settings.judge_model,
+            "allowed_models": list(ALLOWED_MODELS),
+            "judge_effort": DEFAULT_JUDGE_EFFORT,
             "openai_key": settings.has_key,
             "modes": ["demo", "live"] if settings.has_key else ["demo"],
             "cost_limit_usd": settings.cost_limit_usd,

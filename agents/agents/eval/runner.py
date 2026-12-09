@@ -32,8 +32,21 @@ from .sample import SAMPLE_VERSION, SampleDatabase, SampleLedger
 
 TASKSETS = Path(__file__).with_name("tasksets")
 TYPES = ("집계", "순위", "모호", "거절", "인젝션", "무답변")
-OVERRIDABLE = ("instructions", "model", "effort", "max_turns", "eval_metadata")
-HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_seconds", "max_cost_usd",
+OVERRIDABLE = ("instructions", "model", "effort", "max_turns", "eval_metadata", "judge_model", "judge_effort")
+# 화면에서 고를 수 있는 풀이·판정 모델. 이 밖의 모델은 평가 시작 단계에서 거절한다.
+ALLOWED_MODELS = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna",
+                  "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol")
+EFFORTS = ("minimal", "low", "medium", "high")
+DEFAULT_JUDGE_EFFORT = "high"
+
+
+def check_models(overrides: dict | None) -> None:
+    """덮어쓴 풀이·판정 모델이 허용 목록에 있는지 확인한다(기본값은 환경 설정이 정한다)."""
+    for k in ("model", "judge_model"):
+        v = (overrides or {}).get(k)
+        if v not in (None, "") and v not in ALLOWED_MODELS:
+            raise ValueError(f"{k} '{v}'은(는) 쓸 수 없다. 가능: {', '.join(ALLOWED_MODELS)}")
+HASHED = ("instructions", "model", "effort", "max_turns", "judge_effort", "max_tokens", "max_seconds", "max_cost_usd",
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
@@ -142,7 +155,10 @@ def make_config(overrides: dict | None = None, judge_model: str | None = None) -
         raise ValueError(f"바꿀 수 없는 CONFIG 항목: {', '.join(sorted(bad))}")
     cfg = {**CONFIG, **{k: v for k, v in (overrides or {}).items() if v not in (None, "")}}
     from ..config import SETTINGS
-    cfg["judge_model"] = judge_model or SETTINGS.lower_model
+    cfg["judge_model"] = (overrides or {}).get("judge_model") or judge_model or SETTINGS.judge_model
+    cfg["judge_effort"] = (overrides or {}).get("judge_effort") or DEFAULT_JUDGE_EFFORT
+    if cfg["judge_effort"] not in EFFORTS:
+        raise ValueError("judge_effort는 minimal/low/medium/high 중 하나다")
     cfg["judge_instructions_hash"] = hashlib.sha256(JUDGE_INSTRUCTIONS.encode()).hexdigest()
     cfg["grading_version"] = GRADING_VERSION
     cfg["dataset"] = SAMPLE_VERSION
@@ -192,7 +208,7 @@ def config_hash(cfg: dict, mode: str) -> str:
 
 def estimate(tasks, mode, cfg, prices) -> dict:
     """예상 호출 수와 비용. 유형별 실측 평균에 여유율 EST_MARGIN을 곱한다."""
-    from ..config import cost_usd
+    from ..config import cost_usd, price_known
     est = [EST_BY_TYPE.get(t.get("type"), EST_DEFAULT) for t in tasks]
     calls = math.ceil(sum(turns for turns, _, _ in est))
     tokens_in = round(sum(i for _, i, _ in est) * EST_MARGIN)
@@ -206,10 +222,12 @@ def estimate(tasks, mode, cfg, prices) -> dict:
     cost = 0.0 if mode == "demo" else (cost_usd(model, tokens_in, tokens_out, prices) +
                                       cost_usd(cfg["judge_model"], judge_calls * JUDGE_EST_IN,
                                                judge_calls * JUDGE_EST_OUT, prices))
-    return {"tasks": len(tasks), "calls": calls, "model": model, "cost_usd": round(cost, 4),
+    assumed = mode == "live" and not all(price_known(m, prices) for m in (model, cfg["judge_model"]))
+    return {"tasks": len(tasks), "calls": calls, "model": model, "cost_usd": round(cost, 4), "price_assumed": assumed,
             "judge_calls": judge_calls, "tokens_in": tokens_in, "tokens_out": tokens_out,
             "note": "샘플 시연은 비용이 없다" if mode == "demo" else
-            f"유형별 실측 평균(2026-11-29 live 25문항) × 여유율 {EST_MARGIN}"}
+            f"유형별 실측 평균(2026-11-29 live 25문항) × 여유율 {EST_MARGIN}" +
+            (" · 등록되지 않은 모델은 가장 비싼 등록 단가로 가정했다(실제 단가는 LAB_PRICES)" if assumed else "")}
 
 
 def _record(task, s: AgentState, tools: SqlTools, store: MemoryStore):

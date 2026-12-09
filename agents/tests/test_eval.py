@@ -151,6 +151,7 @@ def test_llm_judge_receives_evidence_and_uses_lower_model():
     kw = c.seen[0]
     assert kw["model"] == "lower-model" and kw["store"] is False and kw["text_format"] is J.AnswerVerdict
     assert "<결과>" in kw["input"][0]["content"] and "<답>" in kw["input"][0]["content"]
+    assert kw["reasoning"] == {"effort": "high"}     # 판정자는 항상 high로 돌린다
 
 
 # --- 회귀 --------------------------------------------------------------------------------
@@ -328,3 +329,13 @@ def test_label_contexts_finds_task_of_perturbed_label():
               {"run_id": "r2", "task_id": "없는-문항"}]
     out = label_contexts(labels, Db(), {"r1": {"taskset": "sql_v1", "config": {}}}.get)
     assert out[0]["gold"]["rows"] == [] and calls and out[1] == {}
+
+
+def test_estimate_runs_for_unpriced_model_with_conservative_price():
+    """단가가 없는 새 모델도 평가를 막지 않는다. 가장 비싼 등록 단가로 잡고 그 사실을 알린다."""
+    from agents.config import PRICES as REAL
+    tasks = load_taskset("sql_v1")
+    known = estimate(tasks, "live", make_config({"model": "gpt-5.4"}, judge_model="gpt-5.4-mini"), REAL)
+    new = estimate(tasks, "live", make_config({"model": "gpt-9-new"}, judge_model="gpt-5.4-mini"), REAL)
+    assert known["price_assumed"] is False and new["price_assumed"] is True
+    assert new["cost_usd"] >= known["cost_usd"] and "가정" in new["note"]
