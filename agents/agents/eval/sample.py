@@ -30,6 +30,9 @@ PREFIX = "__eval_sample_"
 # targeting date and the campaign end), app sessions linked to the same customer's order on the
 # same day, store and channel at rates that differ by store (3/5, 1/5, 4/15), and customers
 # 241-260 with no orders or sessions.
+# Payment methods and budget departments use the remote seed's names (server/fixtures/db.mjs) so the
+# agent learns the real category values; only the names were renamed 1:1, every number is unchanged.
+# The remote's fourth product category (뷰티) is deliberately absent (golden design §3.1).
 FIXTURE = """
 WITH
 __eval_sample_v_stores(id,name) AS (VALUES (1,'더현대 서울'),(2,'압구정본점'),(3,'판교점')),
@@ -54,7 +57,7 @@ __eval_sample_v_orders AS (
         FROM generate_series(1,1440) AS g) AS x),
 __eval_sample_v_payments AS (
   SELECT id, id AS order_id, (10000+(id-(id/5)*5)*2000)::bigint AS amount,
-    CASE id-(id/4)*4 WHEN 2 THEN '간편결제' WHEN 3 THEN '상품권' ELSE '카드' END AS method,
+    CASE id-(id/4)*4 WHEN 2 THEN '간편결제' WHEN 3 THEN '현대백화점 상품권' ELSE '신용카드' END AS method,
     ordered_at AS paid_at FROM __eval_sample_v_orders WHERE status='completed'),
 __eval_sample_v_order_items AS (
   SELECT id, id AS order_id, (CASE id-(id/7)*7 WHEN 0 THEN 1 WHEN 1 THEN 1 WHEN 2 THEN 1
@@ -81,7 +84,7 @@ __eval_sample_v_budget_daily AS (
   SELECT TO_CHAR(DATE '2025-01-01'+(g-(g/90)*90),'YYYY-MM-DD') AS date,
     (CASE g-(g/6)*6 WHEN 0 THEN 1 WHEN 1 THEN 2 WHEN 2 THEN 2 ELSE 3 END)::bigint AS store_id,
     CASE WHEN g-(g/2)*2=0 THEN '모바일 앱' ELSE '오프라인' END AS channel,
-    CASE g-(g/5)*5 WHEN 0 THEN '영업' WHEN 1 THEN '영업' WHEN 2 THEN '마케팅' WHEN 3 THEN '마케팅' ELSE '운영' END AS department,
+    CASE g-(g/5)*5 WHEN 0 THEN '디지털 마케팅' WHEN 1 THEN '디지털 마케팅' WHEN 2 THEN 'CRM 캠페인' WHEN 3 THEN 'CRM 캠페인' ELSE '점포 프로모션' END AS department,
     (100000+(g-(g/5)*5)*10000)::bigint AS planned, (70000+(g-(g/7)*7)*5000)::bigint AS spent,
     120000::bigint AS sales_target FROM generate_series(1,270) AS g),
 __eval_sample_v_campaign_spend AS (

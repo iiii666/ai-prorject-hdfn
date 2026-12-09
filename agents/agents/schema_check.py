@@ -23,13 +23,16 @@ from .db import MIGRATIONS, conninfo_from_env
 from .eval.sample import COLUMNS
 
 # 코드(채점·의도 검사·지시문)가 문자열로 기대하는 범주 값. required는 없으면 오류, 나머지는 주의.
+# sample은 평가 샘플(agents/eval/sample.py)의 값이고 원격 시드(server/fixtures/db.mjs)와 같은 이름을 쓴다.
+# remote_only는 일부러 샘플에 넣지 않은 원격 값이다(경고 대신 info에 적는다). 골든 설계 §3.1 참고.
 EXPECTED_VALUES = {
     ("v_orders", "status"): {"required": {"completed"}, "sample": {"completed", "cancelled"}},
     ("v_orders", "channel"): {"required": set(), "sample": {"모바일 앱", "오프라인"}},
-    ("v_payments", "method"): {"required": set(), "sample": {"카드", "간편결제", "상품권"}},
+    ("v_payments", "method"): {"required": set(), "sample": {"신용카드", "간편결제", "현대백화점 상품권"}},
     ("v_customers", "grade"): {"required": set(), "sample": {"일반", "실버", "골드", "VIP"}},
-    ("v_products", "category"): {"required": set(), "sample": {"패션", "식품", "리빙"}},
-    ("v_budget_daily", "department"): {"required": set(), "sample": {"영업", "마케팅", "운영"}},
+    ("v_products", "category"): {"required": set(), "sample": {"패션", "식품", "리빙"},
+                                 "remote_only": {"뷰티"}},
+    ("v_budget_daily", "department"): {"required": set(), "sample": {"CRM 캠페인", "디지털 마케팅", "점포 프로모션"}},
 }
 # 날짜를 text로 둔 샘플과 date·timestamp인 원격은 SQL 비교(>= '2025-03-01')가 같게 동작한다.
 COMPATIBLE_TYPES = {
@@ -90,8 +93,12 @@ def check(conn):
             errors.append(f"lab.{view}.{col}: 코드가 기대하는 값이 원격에 없다: {', '.join(sorted(want['required'] - values))}")
         if want["sample"] - values:
             warnings.append(f"lab.{view}.{col}: 평가 샘플의 값 중 원격에 없는 것: {', '.join(sorted(want['sample'] - values))}")
-        if values - want["sample"]:
-            warnings.append(f"lab.{view}.{col}: 평가 샘플에 없는 원격 값: {', '.join(sorted(map(str, values - want['sample'])))}")
+        known = values & want.get("remote_only", set())
+        if known:
+            info[f"{view}.{col}.remote_only"] = sorted(map(str, known))
+        if values - want["sample"] - known:
+            warnings.append(f"lab.{view}.{col}: 평가 샘플에 없는 원격 값: "
+                            f"{', '.join(sorted(map(str, values - want['sample'] - known)))}")
     conn.rollback()
     return {"ok": not errors, "errors": errors, "warnings": warnings, "info": info}
 
