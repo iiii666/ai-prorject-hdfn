@@ -181,6 +181,35 @@ def test_judge_qualification_is_cached_by_labels():
     assert q["qualified"] and q["kappa"] == 1.0 and len(calls) == 60
     assert svc._qualification(judge, lambda: False) is q and len(calls) == 60     # 같은 라벨이면 다시 부르지 않는다
 
+    # G5d: 서버를 다시 띄워도(새 서비스, 같은 저장소) 저장된 자격 결과를 다시 쓴다
+    again = EvalService(store=store, db=svc.db, settings=svc.settings)
+    q2 = again._qualification(judge, lambda: False)
+    assert len(calls) == 60 and q2["cached"] and q2["kappa"] == q["kappa"] and q2["qualified_at"]
+    # 라벨이 바뀌면 키가 바뀌어 새로 검사한다
+    labels.append({**labels[0], "task_id": "t99"})
+    again._qualification(judge, lambda: False)
+    assert len(calls) == 60 + 21 * 3
+
+
+def test_qualification_key_changes_with_every_condition(monkeypatch):
+    from agents.eval import service as S
+    base = S.qualification_key("m", [])
+    assert S.qualification_key("m", []) == base and S.qualification_key("m2", []) != base
+    for attr, module in (("SAMPLE_VERSION", S), ("GRADING_VERSION", S), ("JUDGE_INSTRUCTIONS", S.J),
+                         ("KAPPA_MIN", S.J), ("FLIP_MAX", S.J)):
+        with monkeypatch.context() as m:
+            m.setattr(module, attr, "changed")
+            assert S.qualification_key("m", []) != base, attr
+
+
+def test_stopped_qualification_is_not_saved():
+    _, svc, store = client()
+    labels = [{"run_id": "r", "task_id": f"t{i}", "question": "q", "result": {}, "answer": "good" if i % 2 else "bad",
+               "human_label": i % 2} for i in range(20)]
+    store.eval_labels = lambda rid=None: labels
+    svc._qualification(lambda r, a, q="": (a == "good", ""), lambda: True)
+    assert store.qualifications == {}
+
 
 def test_case_gold_returns_sample_gold_table():
     c, svc, _ = client()

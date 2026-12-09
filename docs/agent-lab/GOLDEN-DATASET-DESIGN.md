@@ -649,6 +649,10 @@ def qualify(judge, labels, repeats=3):
   - 고침: `pg` 픽스처는 접속 대상이 로컬 주소(127.0.0.1·localhost·::1)일 때만 돈다. 원격이면 접속 전에 건너뛴다(CI는 `DB_HOST: 127.0.0.1`이라 그대로 돈다). 설정을 비우지 않은 `pytest`로 29건이 모두 건너뛰는 것을 확인했다. 로컬 PG의 PG 테스트는 원본 테이블에 데이터가 있어야 한다: 임시 PG에 `node server/seed.mjs`(DATABASE_URL을 로컬로)로 시드를 넣은 뒤 전체 358건이 통과했다.
   - 원격 스키마 점검(`python -m agents.schema_check`, 사용자 결정): 로컬 테스트가 못 잡는 구조 차이만 원격에서 읽기 전용으로 본다. 세션을 `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`로 바꾸고 `transaction_read_only=on`을 확인한 뒤에만 조회한다(접속 옵션 `default_transaction_read_only`는 Supabase 풀러가 무시했다). ① 저장소 마이그레이션과 원격 `lab_migrations` ② 평가 샘플 컬럼(`eval/sample.COLUMNS`)과 원격 `lab.v_*` 컬럼·타입(text 날짜와 date·timestamp는 같게 봄) ③ 범주 값(`SELECT DISTINCT … LIMIT 50`, 고객 식별 컬럼 제외). 오류(코드가 쓰는 컬럼·뷰·`completed` 누락, 타입 불일치, 저장소에 없는 마이그레이션)가 있으면 종료 코드 1.
   - 첫 점검 결과(원격): 오류 없음, 마이그레이션 8/8. 주의 5건: 결제수단이 원격은 "신용카드·현대백화점 상품권"(샘플 "카드·상품권"), 부서가 원격은 "CRM 캠페인·디지털 마케팅·점포 프로모션"(샘플 "영업·마케팅·운영"), 원격에만 상품군 "뷰티". 평가 문항이 이 값을 문자열로 쓰므로, 원격에서 같은 질문을 하면 결과가 달라진다(평가는 고정 샘플이라 점수에는 영향 없음).
+- 2026-12-09 판정자 자격 결과 보존(비용 0).
+  - 이유: 자격 결과가 서버 메모리에만 있어 재시작마다 라벨 77건 × 3회를 다시 판정했다(회당 약 $0.3, 2026-12-08에만 5번, 문항을 하나도 못 돈 취소 실행도 검사 비용 $0.33). 같은 판정자·라벨인데 kappa가 0.891·0.863으로 달라, 기준값 근처에서는 실행마다 통과·미검증이 갈려 판정 반영 여부가 바뀔 수 있다.
+  - 고침: 마이그레이션 `009_eval_qualification.sql`의 `lab_eval_qualifications(key, result, created_at)`에 결과를 저장한다. 키(`service.qualification_key`)는 판정자 모델·지시문 해시·라벨 해시·평가 샘플 버전·`GRADING_VERSION`·`KAPPA_MIN`·`FLIP_MAX`의 해시라 하나라도 바뀌면 새로 검사한다. 서비스는 메모리 → DB → 새 검사 순으로 찾고, 다시 쓴 결과에는 `cached: true`·`qualified_at`이 붙는다. 중단된 검사는 저장하지 않고, 같은 키는 덮어쓰지 않는다(`ON CONFLICT DO NOTHING`). 결과에는 집계값만 있고 라벨 내용은 없다.
+  - 확인: 로컬 PG(시드)에서 PG 테스트 포함 361건 통과, 기본 설정(원격)에서는 PG 테스트 30건 건너뜀. 원격에는 서비스가 다음에 원격으로 시작될 때 009가 적용된다(추가만 하는 변경).
 
 ## 10. 위험과 대응
 

@@ -1,5 +1,6 @@
 """평가 서비스: 예상 비용 안내 → 확인 → 백그라운드 실행(서버당 1건, 중단 가능) → 저장 → 기준선·비교(PLAN §5.4~5.5)."""
 import hashlib
+import json
 import threading
 import uuid
 import time
@@ -11,11 +12,22 @@ from ..harness.budget import UsageBudget
 from ..sql_agent import BadRequest, TooMany, Forbidden
 from ..store import NotFound
 from . import judge as J
+from .sample import SAMPLE_VERSION
 from .regress import config_diff, flipped, regression
-from .runner import (estimate, evaluate, label_contexts, list_tasksets, load_taskset, make_config, config_hash,
-                     selection_key)
+from .runner import (GRADING_VERSION, estimate, evaluate, label_contexts, list_tasksets, load_taskset, make_config,
+                     config_hash, selection_key)
 
 AUTO_APPROVE = "sqlguard 통과 읽기 쿼리만 자동 승인(D7) — 사람 승인 단계를 대신한다"
+
+
+def qualification_key(judge_model, labels):
+    """판정자 자격 결과를 다시 써도 되는 조건. 판정자 모델·지시문·라벨, 정답 표를 만드는 평가 샘플과
+    채점 기준(기대 사실), 자격 기준값 중 하나라도 바뀌면 키가 바뀌어 새로 검사한다."""
+    parts = {"judge_model": judge_model,
+             "instructions": hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
+             "labels": J.labels_hash(labels), "dataset": SAMPLE_VERSION, "grading": GRADING_VERSION,
+             "kappa_min": J.KAPPA_MIN, "flip_max": J.FLIP_MAX}
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
 class EvalService:
@@ -24,7 +36,7 @@ class EvalService:
         self.lock, self.threads, self.stops = threading.Lock(), {}, {}
         self.step_gate = step_gate      # 테스트용: 첫 문항 뒤에서 멈춰 진행 중 상태를 보게 한다
         self._client = client
-        self._quals = {}   # (판정자 모델, 지시문 해시, 라벨 해시) -> 자격 결과(§5.2 캐시)
+        self._quals = {}   # qualification_key -> 자격 결과(§5.2 캐시, 원본은 store의 lab_eval_qualifications)
         self.worker_id = str(uuid.uuid4())
         self.store.mark_interrupted_runs()
 
@@ -153,8 +165,12 @@ class EvalService:
     def _qualification(self, judge, stopped):
         # 화면에서 단 라벨 + 실제 답을 변조해 만든 오답 보충 라벨(golden/judge_labels.jsonl, 설계 §5.1)
         labels = self.store.eval_labels() + J.load_labels()
-        key =(self.settings.lower_model, hashlib.sha256(J.JUDGE_INSTRUCTIONS.encode()).hexdigest(),
-               J.labels_hash(labels))
+        key = qualification_key(self.settings.lower_model, labels)
+        if key not in self._quals:
+            # G5d: 서버를 다시 띄워도 같은 조건의 자격 결과를 다시 쓴다(비용, 실행마다 다른 kappa 방지).
+            saved = self.store.get_qualification(key)
+            if saved:
+                self._quals[key] = {**saved, "cached": True}
         if key not in self._quals:
             from contextlib import nullcontext
             ctx = self.db.evaluation_snapshot() if hasattr(self.db, "evaluation_snapshot") else nullcontext(self.db)
@@ -163,6 +179,7 @@ class EvalService:
             q = J.qualify(judge, labels, should_stop=stopped, contexts=contexts) | {"judge_model": self.settings.lower_model}
             if stopped():
                 return q
+            self.store.save_qualification(key, q)
             self._quals[key] = q
         return self._quals[key]
 

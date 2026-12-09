@@ -153,3 +153,20 @@ def test_eval_labels_round_trip(pg):
         assert st.eval_labels(rid) == []
     finally:
         st.delete_run(rid)
+
+
+def test_qualification_round_trip(pg):
+    """판정자 자격 결과(009): 저장·조회, 같은 키는 덮어쓰지 않음."""
+    import uuid
+    from agents.store import PgStore
+    pg.migrate()
+    st = PgStore(pg)
+    key = f"test-{uuid.uuid4()}"
+    try:
+        assert st.get_qualification(key) is None
+        st.save_qualification(key, {"kappa": 0.9, "flip_rate": 0.03, "qualified": True, "judge_model": "m"})
+        st.save_qualification(key, {"kappa": 0.1, "flip_rate": 0.5, "qualified": False, "judge_model": "m"})
+        got = st.get_qualification(key)
+        assert got["kappa"] == 0.9 and got["qualified"] is True and got["qualified_at"]
+    finally:
+        pg.execute("DELETE FROM lab_eval_qualifications WHERE key=%s", (key,))

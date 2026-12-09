@@ -50,6 +50,7 @@ class MemoryStore:
         self.sessions, self.results, self.audits, self.saved = {}, {}, [], {}
         self.runs, self.run_results = {}, {}
         self.labels = {}   # (run_id, task_id) -> 사람 판정
+        self.qualifications = {}   # 판정자 자격 키 -> 결과(PgStore는 lab_eval_qualifications)
         self._session_locks, self._locks_guard = {}, threading.Lock()
         self._sql_claims = set()
         self._evaluation_key = secrets.token_bytes(32)
@@ -126,6 +127,12 @@ class MemoryStore:
 
     def evaluation_key(self):
         return self._evaluation_key
+
+    def get_qualification(self, key):
+        return self.qualifications.get(key)
+
+    def save_qualification(self, key, result):
+        self.qualifications.setdefault(key, {**result, "qualified_at": now()})
 
     @contextmanager
     def session_lock(self, sid):
@@ -314,6 +321,14 @@ class PgStore:
 
     def __init__(self, db):
         self.db = db
+
+    def get_qualification(self, key):
+        row = self._one("SELECT result, created_at FROM lab_eval_qualifications WHERE key=%s", (key,))
+        return {**row[0], "qualified_at": row[1].isoformat()} if row else None
+
+    def save_qualification(self, key, result):
+        self.db.execute("INSERT INTO lab_eval_qualifications(key, result) VALUES (%s, %s::jsonb)"
+                        " ON CONFLICT (key) DO NOTHING", (key, json.dumps(result, ensure_ascii=False, default=str)))
 
     def evaluation_key(self):
         row = self._one("SELECT secret FROM lab_eval_secrets WHERE id=1")
