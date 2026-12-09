@@ -26,7 +26,7 @@ const signed = (value: number, format: (value: number) => string) =>
 
 type Summary = { status: "ready"; text: string } | { status: "unavailable" | "error" };
 
-function HoverAnalysis({ url }: { url: string }) {
+function HoverAnalysis({ url, day }: { url: string; day?: Evidence }) {
   const [result, setResult] = useState<Summary | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -45,12 +45,21 @@ function HoverAnalysis({ url }: { url: string }) {
     };
   }, [url]);
 
+  const contributor = day?.contribution;
+  const fallback = contributor
+    ? `${contributor.label} 매출이 전주 같은 요일보다 ${money(Math.abs(contributor.amount))} ${contributor.amount > 0 ? "늘었어요" : "줄었어요"}.`
+    : day?.change != null
+      ? `전주 같은 요일 대비 전체 매출 변화는 ${signed(day.change, money)}예요.`
+      : null;
   return (
     <p className="sales-insight-summary" role="status">
       {!result && <><span className="sales-insight-spinner" aria-hidden="true" /> 매출 변화 근거를 분석하는 중이에요.</>}
       {result?.status === "ready" && <><span className="sales-insight-ai">AI 분석</span> {result.text}</>}
-      {result?.status === "unavailable" && "OpenAI 키가 필요해 AI 분석을 실행할 수 없어요."}
-      {result?.status === "error" && "AI 분석에 실패했어요. 날짜에 다시 커서를 올려 재시도하세요."}
+      {result && result.status !== "ready" && (
+        fallback
+          ? <><span className="sales-insight-ai">DB 집계 요약</span> {fallback}</>
+          : "AI 설명을 가져오지 못했어요."
+      )}
     </p>
   );
 }
@@ -107,7 +116,7 @@ export default function SalesTrend({ data, query }: { data: Analytics; query: st
             전주 같은 요일 ({day.baseline.slice(5)}) 대비 {signed(day.change, money)}
           </div>
         )}
-        <HoverAnalysis key={analysisUrl} url={analysisUrl} />
+        <HoverAnalysis key={analysisUrl} url={analysisUrl} day={day} />
         {day && <EvidenceTable date={date} sales={point.sales} day={day} />}
         {day && (
           <dl>

@@ -21,6 +21,7 @@ type Replay = {
   events: { screen: ReplayScreen; action: string; at: number; duration: number; target?: string }[];
   lastStage: ReplayScreen;
   demo: boolean;
+  focusTarget?: string;
   duration: number;
 };
 type Analysis = { status: "purchased" } | {
@@ -39,7 +40,7 @@ function clock(seconds: number) {
 }
 
 function ReplayPlayer({ replay, path }: { replay: Replay; path: string }) {
-  const { session, events, lastStage, demo, duration } = replay;
+  const { session, events, lastStage, demo, duration, focusTarget } = replay;
   const speed = demo ? 2 : 10;
   const [position, setPosition] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -69,7 +70,7 @@ function ReplayPlayer({ replay, path }: { replay: Replay; path: string }) {
 
   function analyze() {
     setPlaying(false);
-    setPosition((events.find(event => event.target === "shipping") ?? events.at(-1)!).at);
+    setPosition((events.find(event => focusTarget && event.target === focusTarget) ?? events.at(-1)!).at);
     setAnalysis(null);
     setError("");
     setAttempt(value => value + 1);
@@ -80,9 +81,9 @@ function ReplayPlayer({ replay, path }: { replay: Replay; path: string }) {
       <section className="app-replay-facts">
         <h3>{session.customer} · {session.date}</h3>
         <p>{session.store} · {demo ? "시연 길이" : "체류"} {clock(duration)} · {session.order_id == null ? "연결 주문 없음" : "주문 연결됨"}</p>
-        <p className="muted">DB 기록 · 상품 조회 {session.viewed_product ? "있음" : "없음"} · 장바구니 {session.added_cart ? "있음" : "없음"}</p>
+        <p className="muted">{demo ? "시연 기록" : "DB 기록"} · 상품 조회 {session.viewed_product ? "있음" : "없음"} · 장바구니 {session.added_cart ? "있음" : "없음"}</p>
       </section>
-      <p className="app-replay-note">{demo ? "시연 경로 · 화면과 행동은 1분 발표용 시나리오입니다. 비교 집계는 DB의 장바구니 세션을 사용합니다." : "시연 경로 · 화면 순서와 구간별 체류 시간은 세션 요약으로 재구성한 예시입니다."}</p>
+      <p className="app-replay-note">{demo ? "시연 경로 · 화면과 행동은 1분 발표용 시나리오입니다. 비교 집계는 같은 점포에서 해당 단계에 도달한 DB 세션을 사용합니다." : "시연 경로 · 화면 순서와 구간별 체류 시간은 세션 요약으로 재구성한 예시입니다."}</p>
       <div className="app-replay-grid">
         <section aria-label="시연 타임라인">
           <div className="app-replay-player">
@@ -124,8 +125,9 @@ function ReplayPlayer({ replay, path }: { replay: Replay; path: string }) {
           <dl>
             <dt>관찰된 행동</dt><dd>{analysis.observation}</dd>
             <dt>비교 집계</dt><dd>{session.store} · {analysis.comparisonStart} ~ {session.date} · {analysis.cohortLabel}
-              <br />{num(analysis.cohort.sessions)}건 중 {num(analysis.cohort.purchased)}건 주문 연결
-              {analysis.cohort.sessions > 0 && ` (${pct(100 * analysis.cohort.purchased / analysis.cohort.sessions)})`}
+              <br />{analysis.cohort.sessions > 0
+                ? `${num(analysis.cohort.sessions)}건 중 ${num(analysis.cohort.purchased)}건 주문 연결 (${pct(100 * analysis.cohort.purchased / analysis.cohort.sessions)})`
+                : "이 점포와 비교 기간에 해당하는 DB 세션이 없어요."}
             </dd>
             <dt>이탈 가설</dt><dd>{analysis.hypothesis}</dd>
             <dt>개선 실험</dt><dd>{analysis.experiment}</dd>
@@ -142,7 +144,7 @@ export default function AppReplay({ query }: { query: string }) {
   const [submitted, setSubmitted] = useState("");
   const [id, setId] = useState<number | null>(null);
   const list = useApi<Session[]>(submitted ? `${base}&${submitted}` : null);
-  const demoMode = submitted === "demo=1";
+  const demoMode = /^q=123(?:45[6-9]|460)$/.test(submitted);
   const selected = list.data?.find(session => session.id === id) ?? (demoMode ? list.data?.[0] : undefined);
   const path = selected ? `${base}&session=${selected.id}&${submitted}` : null;
   const replay = useApi<Replay>(path);
@@ -156,11 +158,10 @@ export default function AppReplay({ query }: { query: string }) {
         setSubmitted(`q=${encodeURIComponent(search.trim())}`);
       }}>
         <label className="search"><Search size={16} />
-          <input aria-label="고객 이름 또는 번호" placeholder="고객 이름 또는 번호 (예: 123456)" value={search}
+          <input aria-label="고객 이름 또는 번호" placeholder="고객 이름 또는 번호" value={search}
             onChange={event => setSearch(event.target.value)} />
         </label>
         <button type="submit" disabled={!search.trim()}>세션 검색</button>
-        <button type="button" onClick={() => { setId(null); setSubmitted("demo=1"); }}>시연 세션 열기</button>
       </form>
       {submitted && list.loading && <p role="status">세션을 찾는 중이에요.</p>}
       {submitted && list.error && <p role="alert">{list.error}</p>}

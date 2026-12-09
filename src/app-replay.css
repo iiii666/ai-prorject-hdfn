@@ -160,3 +160,21 @@
   outline: 2px solid #d08421;
   outline-offset: 2px;
 }
+.replay-shop-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin: 22px 12px;
+  padding: 14px 5px;
+  text-align: center;
+  font-size: 12px;
+}
+.replay-shop-empty span { color: #506358; font-size: 10px; }
+[data-target="search-empty"] [data-part="search-empty"],
+[data-target="coupon"] [data-part="coupon"],
+[data-target="coupon-rejected"] [data-part="coupon-rejected"],
+[data-target="payment"] [data-part="payment"],
+[data-target="stock"] [data-part="stock"] {
+  outline: 2px solid #d08421;
+  outline-offset: 2px;
+}

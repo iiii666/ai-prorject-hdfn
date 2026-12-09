@@ -34,7 +34,13 @@ export default function ReplayPhone({ screen, target }: { screen: ReplayScreen; 
           <div className="replay-shop-content" key={screen}>
             {screen === "home" && (
               <>
-                <div className="replay-shop-search" data-part="search"><Search size={14} /> 상품을 찾아보세요</div>
+                <div className="replay-shop-search" data-part="search"><Search size={14} /> {target === "search-empty" ? "포레스트 운동화" : "상품을 찾아보세요"}</div>
+                {target === "search-empty" ? (
+                  <div className="replay-shop-empty" data-part="search-empty">
+                    <Search size={23} /><strong>검색 결과가 없어요</strong>
+                    <span>상품명이나 카테고리로 다시 검색해 보세요.</span>
+                  </div>
+                ) : <>
                 <div className="replay-shop-banner">
                   <span>슈즈 컬렉션</span><strong>가볍게, 더 멀리.</strong>
                   <img src={shoe} alt="아이보리와 초록색 러닝화" />
@@ -43,6 +49,7 @@ export default function ReplayPhone({ screen, target }: { screen: ReplayScreen; 
                   <h4>추천 상품</h4>
                   <div><img src={shoe} alt="" /><span>{product}<strong>{price}</strong></span><Heart size={16} /></div>
                 </div>
+                </>}
               </>
             )}
             {screen === "product" && (
@@ -52,6 +59,7 @@ export default function ReplayPhone({ screen, target }: { screen: ReplayScreen; 
                   <span className="replay-shop-tag">스니커즈</span>
                   <h4>{product}</h4><strong>{price}</strong>
                   <div className="replay-shop-option" data-part="options"><span>색상 · 아이보리 / 포레스트</span><span>사이즈 · 250 mm</span></div>
+                  {target === "stock" && <p className="replay-shop-policy" data-part="stock">260 mm · 현재 품절</p>}
                   <p className="replay-shop-policy" data-part="policy">배송 평균 2~3일 · 수령 후 7일 이내 반품 신청</p>
                 </div>
               </>
@@ -72,6 +80,9 @@ export default function ReplayPhone({ screen, target }: { screen: ReplayScreen; 
                 <h4>배송 및 결제</h4>
                 <p className="replay-shop-policy">배송지 · 기본 배송지</p>
                 <p className="replay-shop-policy">배송 예정 · 주문 후 2~3일</p>
+                {target === "coupon" && <p className="replay-shop-policy" data-part="coupon">신규 고객 10% 쿠폰 선택</p>}
+                {target === "coupon-rejected" && <p className="replay-shop-policy" data-part="coupon-rejected">쿠폰 적용 불가 · 10만 원 이상 주문 시 사용 가능</p>}
+                {target === "payment" && <p className="replay-shop-policy" data-part="payment">결제 수단 · 신용카드 / 계좌이체</p>}
                 <dl data-part="shipping">
                   <dt>상품 금액</dt><dd>{price}</dd>
                   <dt>기본 배송비</dt><dd>3,000원</dd>
