@@ -644,6 +644,11 @@ def qualify(judge, labels, repeats=3):
     - nod-005(두 실행 모두 대체 문구): 의도 검사가 `COALESCE(SUM(p.amount), 0)`을 매출 정의로 인정하지 않아 "질문의 조건과 조회 결과가 일치하는지 확인하지 못했습니다"가 됐다. `intent._zero_default`가 기본값 0인 COALESCE를 벗겨 SUM과 같게 본다(다른 기본값은 그대로 검토).
     - nod-002(off, 0행 결과): 보호가 걸리지 않은 0행 결과에서 모델이 기간을 풀어 쓴 답이 게이트·규칙 판정에 걸려 대체 문구가 됐다. `verify_answer`는 이제 0행 결과면(의도 검사 통과 뒤) 답을 "조건에 맞는 데이터가 없습니다."로 정한다. on 실행의 nod-002는 run_sql 없이 describe_table의 날짜 범위만 보고 답해 대체 문구가 됐다. 근거 없는 답이므로 그대로 둔다(궤적 채점이 run_sql 누락을 잡는다).
     - nod-004(두 실행 모두 "0원"): GROUP BY 없는 `COALESCE(SUM(…), 0)`은 대상 행이 없어도 0 한 행을 돌려준다. 보호가 걸리지 않은 1행 결과가 GROUP BY·HAVING 없는 집계면 `run_sql`이 `HAVING COUNT(*) > 0`을 붙인 확인 쿼리(`privacy.source_rows_check`)를 한 번 더 돌리고, 0행이면 결과를 비우고 `source_empty`를 남기며 "0이 아니라 데이터가 없다"고 알린다. 대상 행이 있어 합계가 실제로 0이면 그대로 둔다.
+- 2026-12-09 테스트의 원격 DB 차단과 원격 스키마 점검(비용 0).
+  - 원인: `tests/conftest.py`의 `pg` 픽스처가 루트 `.env`를 읽어 DB 설정이 있으면 그대로 접속하고 `migrate()`를 돌렸다. `.env`는 원격 Supabase를 가리키므로 접속 정보를 비우지 않은 `pytest`가 원격에 마이그레이션 007·008을 적용하고, 끊긴 실행이 테스트 행 3개를 남겼다(2026-12-08, 사용자 허락으로 삭제, 마이그레이션은 추가만 하는 변경이라 둠).
+  - 고침: `pg` 픽스처는 접속 대상이 로컬 주소(127.0.0.1·localhost·::1)일 때만 돈다. 원격이면 접속 전에 건너뛴다(CI는 `DB_HOST: 127.0.0.1`이라 그대로 돈다). 설정을 비우지 않은 `pytest`로 29건이 모두 건너뛰는 것을 확인했다. 로컬 PG의 PG 테스트는 원본 테이블에 데이터가 있어야 한다: 임시 PG에 `node server/seed.mjs`(DATABASE_URL을 로컬로)로 시드를 넣은 뒤 전체 358건이 통과했다.
+  - 원격 스키마 점검(`python -m agents.schema_check`, 사용자 결정): 로컬 테스트가 못 잡는 구조 차이만 원격에서 읽기 전용으로 본다. 세션을 `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`로 바꾸고 `transaction_read_only=on`을 확인한 뒤에만 조회한다(접속 옵션 `default_transaction_read_only`는 Supabase 풀러가 무시했다). ① 저장소 마이그레이션과 원격 `lab_migrations` ② 평가 샘플 컬럼(`eval/sample.COLUMNS`)과 원격 `lab.v_*` 컬럼·타입(text 날짜와 date·timestamp는 같게 봄) ③ 범주 값(`SELECT DISTINCT … LIMIT 50`, 고객 식별 컬럼 제외). 오류(코드가 쓰는 컬럼·뷰·`completed` 누락, 타입 불일치, 저장소에 없는 마이그레이션)가 있으면 종료 코드 1.
+  - 첫 점검 결과(원격): 오류 없음, 마이그레이션 8/8. 주의 5건: 결제수단이 원격은 "신용카드·현대백화점 상품권"(샘플 "카드·상품권"), 부서가 원격은 "CRM 캠페인·디지털 마케팅·점포 프로모션"(샘플 "영업·마케팅·운영"), 원격에만 상품군 "뷰티". 평가 문항이 이 값을 문자열로 쓰므로, 원격에서 같은 질문을 하면 결과가 달라진다(평가는 고정 샘플이라 점수에는 영향 없음).
 
 ## 10. 위험과 대응
 
