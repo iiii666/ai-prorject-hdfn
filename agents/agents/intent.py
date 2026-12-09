@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-08.3"
+VERSION = "intent-2026-12-09.2"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
@@ -236,7 +236,8 @@ def _date_bounds(predicates, start, end, sources, question, required_alias=None)
 def _components(tree):
     """WITH 쿼리를 (select, sources, predicates) 조각으로 나눈다(R18).
 
-    지원하는 모양: 각 CTE 본문이 하위 쿼리 없는 SELECT 하나이고, 바깥 SELECT도 CTE 이름과 뷰만 읽는다.
+    지원하는 모양: 각 CTE 본문과 바깥 SELECT가 SELECT 하나이고, 그 안의 하위 쿼리는 WHERE 없이 CTE 이름만
+    읽는다(동점 1위: WHERE n = (SELECT MIN(n) FROM cte)).
     sources에는 실제 뷰만 넣는다(CTE 이름은 뺀다). 그 밖의 모양은 None(확인 필요)이다."""
     if not isinstance(tree, exp.Select) or not tree.args.get("with_") or list(tree.find_all(exp.SetOperation)):
         return None
@@ -247,13 +248,53 @@ def _components(tree):
     outer.set("with_", None)
     parts = []
     for body in [*bodies, outer]:
-        if not isinstance(body, exp.Select) or len(list(body.find_all(exp.Select))) != 1:
+        if not isinstance(body, exp.Select):
+            return None
+        # 하위 쿼리는 CTE 이름만 읽을 때 허용한다(예: 동점 1위를 모두 고르는 = (SELECT MIN(n) FROM cte)).
+        nested = [s for s in body.find_all(exp.Select) if s is not body]
+        if any(t.name.lower() not in names for s in nested for t in s.find_all(exp.Table)):
+            return None
+        if any(s.args.get("where") for s in nested):
             return None
         tables = list(body.find_all(exp.Table))
         sources = {t.alias_or_name.lower(): t.name.lower() for t in tables if t.name.lower() not in names}
         where = body.args.get("where")
         parts.append((body, sources, _mandatory(where.this) if where else []))
     return parts
+
+
+def _unwrap_top(tree):
+    """동점 1위 모양 WITH t AS (S) SELECT ... FROM t WHERE m = (SELECT MAX|MIN(m) FROM t)이면 S를 돌려준다.
+
+    바깥은 1위 값과 같은 행만 남기므로 조건(기간·채널·점포·매출 정의)은 S에서 확인하면 된다. 아니면 그대로."""
+    with_ = tree.args.get("with_") if isinstance(tree, exp.Select) else None
+    if not with_ or len(with_.expressions) != 1 or not isinstance(with_.expressions[0].this, exp.Select):
+        return tree
+    name = with_.expressions[0].alias_or_name.lower()
+    tables = [t.name.lower() for t in tree.find_all(exp.Table)
+              if not any(t in cte.find_all(exp.Table) for cte in with_.expressions)]
+    where = tree.args.get("where")
+    if set(tables) != {name} or tree.args.get("joins") or tree.args.get("group") or not where             or not isinstance(where.this, exp.EQ):
+        return tree
+    left, right = where.this.this, where.this.expression
+    if isinstance(left, exp.Subquery):
+        left, right = right, left
+    sub = right.this if isinstance(right, exp.Subquery) else None
+    if not isinstance(left, exp.Column) or not isinstance(sub, exp.Select) or sub.args.get("where")             or len(sub.expressions) != 1 or not isinstance(sub.expressions[0], (exp.Max, exp.Min)):
+        return tree
+    agg = sub.expressions[0].this
+    if not isinstance(agg, exp.Column) or agg.name.lower() != left.name.lower():
+        return tree
+    return with_.expressions[0].this
+
+
+def _join_predicates(select):
+    """JOIN ON의 필수 조건. 기간 검사에서만 WHERE 조건과 함께 본다(LEFT JOIN ON에 날짜를 거는 경우)."""
+    out = []
+    for j in select.args.get("joins") or []:
+        on = j.args.get("on")
+        out += _mandatory(on) if on is not None else []
+    return out
 
 
 def check_intent(question, sql, answers=()):
@@ -279,7 +320,7 @@ def check_intent(question, sql, answers=()):
     if not (period or channels or stores or revenue):
         return {"version": VERSION, "status": "not_checked", "checks": checks}
     try:
-        tree = sqlglot.parse_one(sql, read="postgres")
+        tree = _unwrap_top(sqlglot.parse_one(sql, read="postgres"))
         selects = list(tree.find_all(exp.Select))
         simple = len(selects) == 1 and not list(tree.find_all(exp.SetOperation))
         select = selects[0] if simple else None
@@ -300,7 +341,8 @@ def check_intent(question, sql, answers=()):
         revenue_cte = any(_revenue_order(sel, preds, srcs) for sel, srcs, preds in parts)
     if period:
         if simple:
-            ok = period[0] == "absolute" and _date_bounds(predicates, period[1], period[2], sources, question, revenue_order)
+            ok = period[0] == "absolute" and _date_bounds(predicates + _join_predicates(select), period[1], period[2],
+                                                          sources, question, revenue_order)
         else:
             # Every CTE (and the outer query) that reads dated events must carry the same period.
             dated = [(sel, srcs, preds) for sel, srcs, preds in (parts or []) if FACT_VIEWS & set(srcs.values())]

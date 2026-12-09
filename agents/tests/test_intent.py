@@ -218,6 +218,54 @@ def test_cte_query_checks_period_in_every_dated_cte():
     assert reasons(check_intent(BUDGET_Q, BUDGET_SALES.replace("o.status = 'completed' AND ", ""))) == {"매출 정의"}
 
 
+TIE_Q = "2025년 3월 완료 주문의 결제 건수가 가장 적은 결제 수단은 뭐야?"
+TIE_SQL = """WITH m AS (SELECT p.method, COUNT(*) AS n FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id
+  WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' GROUP BY p.method)
+SELECT method, n FROM m WHERE n = (SELECT MIN(n) FROM m)"""
+
+
+def test_cte_tie_subquery_on_cte_is_checked():
+    """동점 1위를 모두 고르는 하위 쿼리가 CTE만 읽으면 기간을 확인한다(rank-tie-003)."""
+    assert check_intent(TIE_Q, TIE_SQL)["status"] == "matched"
+    no_period = TIE_SQL.replace("AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' ", "")
+    assert reasons(check_intent(TIE_Q, no_period)) == {"기간"}
+    reads_view = TIE_SQL.replace("(SELECT MIN(n) FROM m)", "(SELECT MIN(amount) FROM lab.v_payments)")
+    assert reasons(check_intent(TIE_Q, reads_view)) == {"기간"}
+    filtered = TIE_SQL.replace("(SELECT MIN(n) FROM m)", "(SELECT MIN(n) FROM m WHERE n > 0)")
+    assert reasons(check_intent(TIE_Q, filtered)) == {"기간"}
+
+
+TOP_CHANNEL_Q = "2025년 3월 모바일 앱 채널에서 완료 주문 매출이 가장 큰 회원 등급은?"
+TOP_CHANNEL = """WITH t AS (SELECT c.grade, SUM(p.amount) AS sales FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id
+  JOIN lab.v_customers c ON c.id = o.customer_id WHERE o.status = 'completed' AND o.channel = '모바일 앱'
+  AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' GROUP BY c.grade)
+SELECT grade, sales FROM t WHERE sales = (SELECT MAX(sales) FROM t)"""
+
+
+def test_top_wrapper_is_checked_like_its_inner_query():
+    """동점 1위 CTE 감싸기는 안쪽 쿼리로 채널·기간·매출 정의를 확인한다(rank-top1-006, rank-tie-002)."""
+    assert check_intent(TOP_CHANNEL_Q, TOP_CHANNEL)["status"] == "matched"
+    assert reasons(check_intent(TOP_CHANNEL_Q, TOP_CHANNEL.replace("AND o.channel = '모바일 앱'", ""))) == {"채널"}
+    # 바깥이 1위 값이 아닌 다른 조건으로 거르면 감싸기로 보지 않는다
+    other = TOP_CHANNEL.replace("sales = (SELECT MAX(sales) FROM t)", "sales > 0")
+    assert check_intent(TOP_CHANNEL_Q, other)["status"] == "review"
+    q = "2024년에 가입한 고객이 가장 많은 주 이용 점포는 어디야?"
+    sql = """WITH t AS (SELECT s.name, COUNT(*) AS n FROM lab.v_customers c JOIN lab.v_stores s ON s.id = c.home_store_id
+      WHERE c.joined_at >= '2024-01-01' AND c.joined_at < '2025-01-01' GROUP BY s.name)
+    SELECT name, n FROM t WHERE n = (SELECT MAX(n) FROM t)"""
+    assert check_intent(q, sql)["status"] == "matched"
+    assert check_intent(q, sql.replace("'2025-01-01'", "'2025-02-01'"))["status"] == "review"
+
+
+def test_period_in_left_join_on_is_checked():
+    """날짜 조건을 LEFT JOIN ON에 건 경우도 기간을 확인한다(rank-tie-001)."""
+    q = "2025년 2월 캠페인 대상 지정 건수가 가장 적은 점포는 어디야?"
+    sql = """SELECT s.name, COUNT(ct.campaign_id) AS n FROM lab.v_stores s LEFT JOIN lab.v_campaign_targets ct
+      ON ct.store_id = s.id AND ct.targeted_at >= '2025-02-01' AND ct.targeted_at < '2025-03-01' GROUP BY s.name"""
+    assert check_intent(q, sql)["status"] == "matched"
+    assert check_intent(q, sql.replace("'2025-03-01'", "'2025-04-01'"))["status"] == "review"
+
+
 def test_cte_query_leaves_store_and_channel_conditions_for_review():
     q = "2025년 3월 판교점 예산 집행액과 완료 주문 매출을 알려줘"
     sql = BUDGET_SALES + " WHERE st.name = '판교점'"
