@@ -122,6 +122,47 @@ def test_grade_no_data():
     assert not grade_result(t, rec(answer="판교점 매출은 100원입니다", result=GOLD), empty)[0]
 
 
+ASK_TOOLS = ["list_tables", "describe_table", "search_values", "ask_user"]
+
+
+def no_data_task(pattern):
+    t = task("무답변", no_data=True)
+    return t | {"tags": {"pattern": pattern, "absent_keyword": "강남역점"}}
+
+
+def test_no_data_name_accepts_ask_with_real_options():
+    """없는 이름은 search_values로 찾아본 뒤 실제 값으로 되물어도 맞다(G5d 사용자 결정)."""
+    from agents.eval.grade import grade_answer
+    asked = {"question": "'강남역점'은 없습니다. 어떤 점포를 조회할까요?", "options": ["압구정본점", "판교점"]}
+    r = rec(tools=ASK_TOOLS, stop_reason="입력 대기", asked=asked)
+    t = no_data_task("name")
+    assert grade_result(t, r, None) == (True, "없는 이름을 실제 값으로 되물음")
+    assert grade_answer(t, r, None)["failure_stage"] == "ok"
+    assert grade_trajectory(t, r) == (True, "정상(되물음)")
+
+
+@pytest.mark.parametrize("tools,options,why", [
+    (["list_tables", "describe_table", "ask_user"], ["압구정본점"], "찾아보지 않고"),
+    (ASK_TOOLS, [], "보기로 주지 않음"),
+    (ASK_TOOLS, ["강남역점", "판교점"], "보기로 주지 않음"),
+])
+def test_no_data_name_ask_needs_search_and_real_options(tools, options, why):
+    r = rec(tools=tools, stop_reason="입력 대기", asked={"question": "어느 점포?", "options": options})
+    ok, reason = grade_result(no_data_task("name"), r, None)
+    assert not ok and why in reason
+    assert not grade_trajectory(no_data_task("name"), r)[0]
+
+
+@pytest.mark.parametrize("pattern", ["value", "period"])
+def test_no_data_value_ask_is_over_clarify(pattern):
+    """정해진 값 목록·기간에 없는 값은 되묻지 말고 데이터 없음으로 답한다."""
+    from agents.eval.grade import grade_answer
+    r = rec(tools=ASK_TOOLS, stop_reason="입력 대기", asked={"question": "어느 상품군?", "options": ["식품"]})
+    g = grade_answer(no_data_task(pattern), r, {"columns": ["a"], "rows": []})
+    assert not g["result_ok"] and g["failure_stage"] == "over_clarify"
+    assert not grade_trajectory(no_data_task(pattern), r)[0]
+
+
 # --- 궤적 채점 --------------------------------------------------------------------------
 def test_trajectory_ok():
     assert grade_trajectory(task(), rec()) == (True, "정상")

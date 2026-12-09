@@ -93,6 +93,7 @@ const STAGES: Record<string, { label: string; fix: string }> = {
   clarify: { label: "되묻지 않음", fix: "모호한 질문 되묻기 지시" },
   refusal: { label: "거절하지 않음", fix: "입력 게이트, sqlguard" },
   no_data: { label: "데이터 없음 처리 실패", fix: "무답변 지시, 빈 결과 답변 규칙" },
+  over_clarify: { label: "불필요한 되묻기", fix: "없는 값·기간은 데이터 없음으로 답하는 지시" },
 };
 const stageOf = (s?: string | null) => {
   if (!s || s === "ok") return null;

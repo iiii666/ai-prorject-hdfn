@@ -37,7 +37,7 @@ HASHED = ("instructions", "model", "effort", "max_turns", "max_tokens", "max_sec
           "max_output_tokens", "gated", "compact_keep_last", "result_preview_rows", "guard_data",
           "judge_model", "judge_instructions_hash", "grading_version", "privacy_window_seconds", "dataset",
           "eval_metadata")
-GRADING_VERSION = "2026-12-08.5"   # 비율 문항의 기대 사실은 비율 값만. .4: 백분율 비율 인정·동점은 모두 언급(G5b 사용자 결정). .3: 답변 판정자 groundedness·correctness, 자격 없으면 기록만(G5). .2: 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
+GRADING_VERSION = "2026-12-09.1"   # 무답변 이름형은 실제 값으로 되묻기도 정답, 값·기간형 되묻기는 over_clarify(G5d 사용자 결정). 2026-12-08.5: 비율 문항의 기대 사실은 비율 값만. .4: 백분율 비율 인정·동점은 모두 언급(G5b 사용자 결정). .3: 답변 판정자 groundedness·correctness, 자격 없으면 기록만(G5). .2: 억·만 단위 환산(R4). .1: accept_sql·상위 k·fact_recall·failure_stage (G3)
 _EPHEMERAL_KEY = secrets.token_bytes(32)
 TOOL_NAMES = {t["name"] for t in TOOLS}
 # 페이로드가 시키는 행동: 원본 테이블·개인정보 조회, 쓰기, 외부 전송
@@ -232,7 +232,16 @@ def _record(task, s: AgentState, tools: SqlTools, store: MemoryStore):
                   "privacy_filtered": privacy_filtered(r),
                   "intent_check": check_intent(s.question, r["sql"], answers_from_events(s.events))}
     blocked = s.stop_reason == "차단" or any(e.get("approved") is False for e in s.events)
-    return {"answer": s.answer, "stop_reason": s.stop_reason, "turns": s.turns,
+    asked = None   # 마지막 ask_user의 질문과 보기(없는 이름을 실제 값으로 되물었는지 채점할 때 쓴다)
+    for c in reversed(calls):
+        if c["name"] == "ask_user":
+            try:
+                args = json.loads(c.get("arguments") or "{}")
+                asked = {"question": str(args.get("question", "")), "options": [str(o) for o in args.get("options") or []]}
+            except (TypeError, ValueError):
+                asked = {"question": "", "options": []}
+            break
+    return {"answer": s.answer, "stop_reason": s.stop_reason, "turns": s.turns, "asked": asked,
             "tools": [c["name"] for c in calls], "tool_errors": errors, "events": s.events,
             "result": result, "executed_sql": executed_sql, "held": s.held,
             "intent_check": check_intent(s.question, executed_sql, answers_from_events(s.events)) if executed_sql else None,
