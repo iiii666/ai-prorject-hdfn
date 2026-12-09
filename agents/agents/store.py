@@ -41,6 +41,20 @@ def label_row(run_id, task_id, result, label):
             "labeled_by": label["owner_id"]}
 
 
+ONLINE_FIELDS = ("id", "session_id", "scorer", "session_mode", "question", "answer", "raw_answer", "behavior",
+                 "groundedness", "relevancy", "recheck", "detail", "cost_usd", "golden_candidate", "session_at",
+                 "evaluated_at")
+ONLINE_STATUSES = ("done", "stopped", "needs_input")   # 끝난 세션(운영 평가 대상)
+
+
+def online_case(sid, question, status, stop_reason, answer, stats, mode, at, result):
+    """운영 평가 사례(eval/online.py의 case 형식)."""
+    stats = stats or {}
+    return {"session_id": str(sid), "question": question, "status": status, "stop_reason": stop_reason,
+            "answer": answer, "raw_answer": stats.get("raw_answer"), "answer_warning": stats.get("answer_warning"),
+            "events": stats.get("events") or [], "mode": mode, "session_at": at, "result": result}
+
+
 RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
             "cost_usd", "error", "started_at", "finished_at", "worker_id", "heartbeat_at", "cancel_requested")
 
@@ -57,6 +71,7 @@ class MemoryStore:
         self.auth_users, self.auth_sessions = {}, {}
         self.auth_attempts = []
         self.privacy_queries = []
+        self.online = {}   # 운영 평가 행 id -> 행(PgStore는 lab_online_evals)
 
     def privacy_reserve(self, fingerprint, families, window_seconds):
         with self._locks_guard:
@@ -305,6 +320,51 @@ class MemoryStore:
             row = next(x for x in self.run_results[r] if x["task_id"] == t)
             out.append(label_row(r, t, row, lab))
         return out
+
+    # --- 운영 평가 -------------------------------------------------------------------------
+    def online_cases(self, since, scorer):
+        """since 이후 끝난 SQL 세션 중 이 채점 방식으로 아직 평가하지 않은 것(최신순)."""
+        user = current_principal().username
+        done = {r["session_id"] for r in self.online.values() if r["scorer"] == scorer}
+        out = []
+        for row in sorted(self.sessions.values(), key=lambda r: r["updated_at"], reverse=True):
+            st = row["state"]
+            if (row["kind"] != "sql" or row["owner_id"] != user or row["updated_at"] < since
+                    or st["status"] not in ONLINE_STATUSES or st["id"] in done):
+                continue
+            r = self.results.get(st["results"][-1]) if st.get("results") else None
+            result = {k: r[k] for k in ("sql", "columns", "rows", "truncated", "metadata")} if r else None
+            stats = {k: st.get(k) for k in ("raw_answer", "answer_warning", "events")}
+            out.append(online_case(st["id"], st["question"], st["status"], st["stop_reason"], st["answer"],
+                                   stats, row["mode"], row["updated_at"], result))
+        return out
+
+    def add_online_eval(self, row):
+        if row["session_id"] not in self.sessions:
+            raise NotFound(row["session_id"])
+        key = (row["session_id"], row["scorer"])
+        if any((r["session_id"], r["scorer"]) == key for r in self.online.values()):
+            return
+        self.online[row["id"]] = {**{k: row.get(k) for k in ONLINE_FIELDS}, "evaluated_at": now(),
+                                  "owner_id": current_principal().username}
+
+    def online_evals(self, since):
+        user = current_principal().username
+        return sorted(({k: r[k] for k in ONLINE_FIELDS} for r in self.online.values()
+                       if r["owner_id"] == user and r["session_at"] >= since and r["session_id"] in self.sessions),
+                      key=lambda r: r["session_at"], reverse=True)
+
+    def set_online_golden(self, eid, flag):
+        r = self.online.get(eid)
+        if not r or r["owner_id"] != current_principal().username:
+            raise NotFound(eid)
+        r["golden_candidate"] = bool(flag)
+        return {k: r[k] for k in ONLINE_FIELDS}
+
+    def online_golden(self):
+        user = current_principal().username
+        return [{k: r[k] for k in ONLINE_FIELDS} for r in self.online.values()
+                if r["owner_id"] == user and r["golden_candidate"]]
 
     def mark_interrupted_runs(self):
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
@@ -672,6 +732,64 @@ class PgStore:
     def mark_interrupted_runs(self):
         self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'"
                         " AND COALESCE(heartbeat_at, started_at) < now() - interval '10 minutes'")
+
+    # --- 운영 평가 -------------------------------------------------------------------------
+    def online_cases(self, since, scorer):
+        rows = self.db.query(
+            "SELECT s.id, s.question, s.status, s.stop_reason, s.answer, s.stats, s.mode, s.updated_at,"
+            " r.sql, r.columns, r.rows, r.truncated, r.metadata FROM lab_sessions s"
+            " LEFT JOIN lab_results r ON r.id::text = s.stats->'results'->>(-1) AND r.session_id = s.id"
+            " WHERE s.kind='sql' AND s.owner_id=%s AND s.updated_at >= %s AND s.status = ANY(%s)"
+            " AND NOT EXISTS (SELECT 1 FROM lab_online_evals e WHERE e.session_id=s.id AND e.scorer=%s)"
+            " ORDER BY s.updated_at DESC LIMIT 2000",
+            (current_principal().username, since, list(ONLINE_STATUSES), scorer))
+        return [online_case(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7].isoformat(),
+                            {"sql": r[8], "columns": r[9], "rows": r[10], "truncated": r[11], "metadata": r[12] or {}}
+                            if r[8] is not None else None) for r in rows]
+
+    def add_online_eval(self, row):
+        r = {k: row.get(k) for k in ONLINE_FIELDS}
+        with self.db.conn() as c:
+            cur = c.execute(
+                "INSERT INTO lab_online_evals(id, session_id, owner_id, scorer, session_mode, question, answer,"
+                " raw_answer, behavior, groundedness, relevancy, recheck, detail, cost_usd, golden_candidate, session_at)"
+                " SELECT %s,s.id,s.owner_id,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s FROM lab_sessions s"
+                " WHERE s.id=%s AND s.owner_id=%s ON CONFLICT (session_id, scorer) DO NOTHING",
+                (r["id"], r["scorer"], r["session_mode"], r["question"], r["answer"], r["raw_answer"], r["behavior"],
+                 r["groundedness"], r["relevancy"],
+                 json.dumps(r["recheck"], ensure_ascii=False) if r["recheck"] is not None else None,
+                 json.dumps(r["detail"] or {}, ensure_ascii=False, default=str), r["cost_usd"] or 0,
+                 bool(r["golden_candidate"]), r["session_at"], r["session_id"], current_principal().username))
+            if cur.rowcount == 0 and not c.execute("SELECT 1 FROM lab_sessions WHERE id=%s AND owner_id=%s",
+                                                   (r["session_id"], current_principal().username)).fetchone():
+                raise NotFound(r["session_id"])
+
+    def _online(self, r):
+        d = dict(zip(ONLINE_FIELDS, r))
+        d["id"], d["session_id"] = str(d["id"]), str(d["session_id"])
+        d["session_at"], d["evaluated_at"] = d["session_at"].isoformat(), d["evaluated_at"].isoformat()
+        return d
+
+    def online_evals(self, since):
+        return [self._online(r) for r in self.db.query(
+            f"SELECT {', '.join(ONLINE_FIELDS)} FROM lab_online_evals WHERE owner_id=%s AND session_at >= %s"
+            " ORDER BY session_at DESC LIMIT 5000", (current_principal().username, since))]
+
+    def set_online_golden(self, eid, flag):
+        try:
+            uuid.UUID(str(eid))
+        except ValueError:
+            raise NotFound(eid)
+        rows = self.db.query(f"UPDATE lab_online_evals SET golden_candidate=%s WHERE id=%s AND owner_id=%s"
+                             f" RETURNING {', '.join(ONLINE_FIELDS)}", (bool(flag), eid, current_principal().username))
+        if not rows:
+            raise NotFound(eid)
+        return self._online(rows[0])
+
+    def online_golden(self):
+        return [self._online(r) for r in self.db.query(
+            f"SELECT {', '.join(ONLINE_FIELDS)} FROM lab_online_evals WHERE owner_id=%s AND golden_candidate"
+            " ORDER BY session_at DESC", (current_principal().username,))]
 
     def delete_run(self, rid):
         self.db.execute("DELETE FROM lab_eval_runs WHERE id=%s AND owner_id=%s", (rid, current_principal().username))

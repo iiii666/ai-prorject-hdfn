@@ -838,3 +838,72 @@
 .lab-table-wrap.lab-mini {
   max-height: 260px;
 }
+
+/* --- 운영 평가 패널 --- */
+.lab-online-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.lab-online-metrics div {
+  border: 1px solid #dbe3f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lab-online-metrics span {
+  font-size: 11px;
+  color: #8a9ab0;
+}
+.lab-online-metrics strong {
+  font-size: 18px;
+  color: #23364f;
+}
+.lab-online-bars {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 12px;
+  display: grid;
+  gap: 4px;
+}
+.lab-online-bars li {
+  display: grid;
+  grid-template-columns: 80px 1fr 110px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.lab-online-bar {
+  height: 8px;
+  background: #eef2f8;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.lab-online-bar i {
+  display: block;
+  height: 100%;
+  background: #4c688e;
+}
+.lab-online-row {
+  cursor: pointer;
+}
+.lab-online-detail {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.lab-online-detail dt {
+  color: #8a9ab0;
+}
+.lab-online-detail dd {
+  margin: 0;
+}
+.lab-online-detail pre {
+  margin: 0;
+  white-space: pre-wrap;
+}

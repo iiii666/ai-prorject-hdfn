@@ -19,6 +19,8 @@ PRICES: dict[str, tuple[float, float]] = {
     "gpt-4.1-nano": (0.10, 0.40),
     "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4.1": (2.00, 8.00),
+    "text-embedding-3-small": (0.02, 0.0),     # 운영 평가 관련성(임베딩은 출력 토큰이 없다)
+    "text-embedding-3-large": (0.13, 0.0),
     "demo-rules": (0.0, 0.0),
 }
 
@@ -37,6 +39,8 @@ class Settings:
     auth_mode: str = "local"
     cookie_secure: bool = True
     privacy_window_seconds: int = 3600
+    embedding_model: str = "text-embedding-3-small"
+    online_cost_limit_usd: float = 0.50
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -64,6 +68,8 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         auth_mode=auth_mode,
         cookie_secure=(env.get("LAB_COOKIE_SECURE") or "true").lower() not in ("false", "0"),
         privacy_window_seconds=privacy_window,
+        embedding_model=env.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small",
+        online_cost_limit_usd=float(env.get("LAB_ONLINE_COST_LIMIT_USD") or 0.50),
     )
 
 

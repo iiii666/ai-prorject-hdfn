@@ -19,6 +19,7 @@ class AgentState:
     stop_reason: str | None = None
     answer: str | None = None
     answer_warning: str | None = None
+    raw_answer: str | None = None                   # 검증 게이트가 바꾸기 전 모델의 답(운영 평가 2차 확인 근거)
     policy_version: int = 0
     trace: list = field(default_factory=list)
     events: list = field(default_factory=list)

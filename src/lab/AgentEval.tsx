@@ -32,6 +32,7 @@ import {
   type Summary,
   type Taskset,
 } from "./lab-api";
+import OnlineEval from "./OnlineEval";
 import ServiceDown from "./ServiceDown";
 import { useLabHealth } from "./lab-health";
 import TraceView from "./TraceView";
@@ -739,6 +740,7 @@ export default function AgentEval() {
 
   return (
     <div className="lab">
+      <OnlineEval health={health} />
       <section className="lab-card lab-run-panel" aria-label="평가 실행">
         <div className="lab-card-head">
           <h3>평가 실행</h3>

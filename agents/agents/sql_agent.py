@@ -99,7 +99,16 @@ def result_meets_policy(result):
 
 
 def verify_answer(s, store):
-    """Apply the same conservative answer gate in interactive and eval runs."""
+    """Apply the same conservative answer gate in interactive and eval runs.
+
+    게이트가 답을 바꾸면 바꾸기 전 답을 raw_answer에 한 번만 남긴다(운영 평가가 대체가 지나쳤는지 본다)."""
+    before = s.answer
+    _verify_answer(s, store)
+    if before and s.answer != before and s.raw_answer is None:
+        s.raw_answer = before
+
+
+def _verify_answer(s, store):
     s.held = held_numbers(s)
     if s.stop_reason != "완료" or not s.answer:
         return
