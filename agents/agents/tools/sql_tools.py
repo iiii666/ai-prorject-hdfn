@@ -7,7 +7,7 @@ from ..db import SqlError
 from ..harness.policy import mask_small_groups
 from ..harness.session import preview
 from ..sqlguard import ALLOWED_VIEWS, check
-from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION
+from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION, without_threshold, source_rows_check
 from ..intent import check_intent
 from ..store import PrivacyLimit
 
@@ -49,7 +49,8 @@ COLUMN_DOCS = {
     "joined_at": "가입일(YYYY-MM-DD 문자열)", "targeted_at": "캠페인 대상 지정일", "session_date": "앱 세션 날짜",
     "date": "날짜(YYYY-MM-DD 문자열)", "amount": "결제 금액(원)", "status": "completed=완료, cancelled=취소",
     "channel": "모바일 앱 / 오프라인", "grade": "회원 등급", "store_id": "v_stores.id", "customer_id": "v_customers.id",
-    "campaign_id": "v_campaigns.id", "order_id": "v_orders.id", "product_id": "v_products.id",
+    "campaign_id": "v_campaigns.id", "order_id": "v_orders.id",
+    "campaign_target_id": "v_campaign_targets.id(캠페인으로 들어온 주문만 값이 있다)", "product_id": "v_products.id",
     "home_store_id": "주 이용 점포(v_stores.id)", "planned": "계획 예산(원)", "spent": "실집행(원)",
     "sales_target": "매출 목표(원)", "unit_price": "판매 단가(원)", "price": "정가(원)",
     "viewed_product": "상품 조회 여부(0/1)", "added_cart": "장바구니 담기 여부(0/1)",
@@ -238,7 +239,12 @@ class SqlTools:
         intent = check_intent(self.question, protected.sql, self.answers)
         metadata = {"intent_check": intent, "privacy_cached": bool(lease and lease["cached"]),
                     "privacy_cached_at": lease.get("created_at") if lease and lease["cached"] else None}
-        rid = self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
+        if protected.applied and not rows:
+            metadata["privacy_masked"] = self._privacy_masked(protected.sql)
+        elif len(rows) == 1 and not protected.applied and self._source_empty(protected.sql):
+            # GROUP BY 없는 집계가 대상 행 없이 0·NULL 1행을 돌려준 경우. "0원"이 아니라 데이터 없음이다.
+            rows, metadata["source_empty"] = [], True
+        rid =self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
         self.store.audit(self.sid, protected.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
         self.last_result_id = rid
         self.results.append(rid)
@@ -246,9 +252,17 @@ class SqlTools:
         out["intent_check"] = intent
         if intent["status"] == "review":
             out["note"] += " 질문의 기간·점포·채널 조건이 적용됐는지 확인하지 못했다. 이 결과를 질문의 최종 답으로 단정하지 않는다."
+        if metadata.get("source_empty"):
+            out["note"] += " 집계할 대상 행이 없다. 0이 아니라 조건에 맞는 데이터가 없다고 답한다."
         if protected.applied:
             out["privacy_filtered"] = True
-            out["note"] += (" 고객 5명 미만인 그룹은 제외되었다. 결과가 없더라도 원본 데이터가 없다는 뜻은 아니다.")
+            hidden = metadata.get("privacy_masked")
+            if hidden is False:
+                out["note"] += " 조건에 맞는 데이터가 없다(고객 보호 기준으로 가려진 그룹은 없다)."
+            elif hidden:
+                out["note"] += " 조건에 맞는 그룹이 모두 고객 5명 미만이라 공개할 수 없다."
+            else:
+                out["note"] += " 고객 5명 미만인 그룹은 제외되었다. 결과가 없더라도 원본 데이터가 없다는 뜻은 아니다."
         if metadata["privacy_cached"]:
             out["privacy_cached"] = True
             out["note"] += " 반복 조회 보호를 위해 이전 결과를 재사용했다."
@@ -256,6 +270,28 @@ class SqlTools:
             out["masked_groups"] = masked
             out["note"] += f" 고객 수 5 미만 그룹 {masked}개는 값을 가렸다(<5)."
         return out
+
+    def _source_empty(self, sql):
+        """GROUP BY 없는 집계의 대상 행이 하나도 없으면 True. 확인하지 못하면 False(결과를 그대로 둔다)."""
+        check_sql = source_rows_check(sql)
+        if check_sql is None:
+            return False
+        try:
+            return not self.db.run_readonly(check_sql, limit=1, timeout_ms=5000)["rows"]
+        except Exception:
+            return False
+
+    def _privacy_masked(self, sql):
+        """0행 결과가 고객 보호 기준으로 가려진 것인지(True), 원본부터 비었는지(False), 모르는지(None).
+        사용자 결정(G5b): 1~4명이 있다는 사실은 드러나도 되지만, 확인 쿼리의 값(건수 등)은 답·이벤트·감사
+        기록 어디에도 남기지 않고 비었는지 여부만 쓴다."""
+        check_sql = without_threshold(sql)
+        if check_sql is None:
+            return False  # 보호 조건이 없는 SQL은 0행이면 원본도 0행이다
+        try:
+            return bool(self.db.run_readonly(check_sql, limit=1, timeout_ms=5000)["rows"])
+        except Exception:
+            return None
 
     def warm(self):
         """서비스 시작 때 메타데이터 캐시를 채운다(첫 질문의 지연을 줄인다)."""

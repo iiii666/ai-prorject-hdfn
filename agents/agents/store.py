@@ -29,7 +29,32 @@ def now():
 
 EVAL_FIELDS = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-               "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
+               "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed",
+               "fact_recall", "facts_missing", "failure_stage", "groundedness", "correctness")
+
+
+def label_row(run_id, task_id, result, label):
+    """judge_labels.jsonl과 같은 형식(설계 §5.1)."""
+    return {"run_id": str(run_id), "task_id": task_id, "question": result.get("question"),
+            "result": result.get("sql_result"), "answer": result.get("answer"), "sql": result.get("executed_sql"),
+            "human_label": int(bool(label["human_label"])), "note": label.get("note") or "",
+            "labeled_by": label["owner_id"]}
+
+
+ONLINE_FIELDS = ("id", "session_id", "scorer", "session_mode", "question", "answer", "raw_answer", "behavior",
+                 "groundedness", "relevancy", "recheck", "detail", "cost_usd", "golden_candidate", "session_at",
+                 "evaluated_at")
+ONLINE_STATUSES = ("done", "stopped", "needs_input")   # 끝난 세션(운영 평가 대상)
+
+
+def online_case(sid, question, status, stop_reason, answer, stats, mode, at, result):
+    """운영 평가 사례(eval/online.py의 case 형식)."""
+    stats = stats or {}
+    return {"session_id": str(sid), "question": question, "status": status, "stop_reason": stop_reason,
+            "answer": answer, "raw_answer": stats.get("raw_answer"), "answer_warning": stats.get("answer_warning"),
+            "events": stats.get("events") or [], "mode": mode, "session_at": at, "result": result}
+
+
 RUN_COLS = ("id", "taskset", "mode", "config", "config_hash", "status", "progress", "summary", "is_baseline",
             "cost_usd", "error", "started_at", "finished_at", "worker_id", "heartbeat_at", "cancel_requested")
 
@@ -38,12 +63,15 @@ class MemoryStore:
     def __init__(self):
         self.sessions, self.results, self.audits, self.saved = {}, {}, [], {}
         self.runs, self.run_results = {}, {}
+        self.labels = {}   # (run_id, task_id) -> 사람 판정
+        self.qualifications = {}   # 판정자 자격 키 -> 결과(PgStore는 lab_eval_qualifications)
         self._session_locks, self._locks_guard = {}, threading.Lock()
         self._sql_claims = set()
         self._evaluation_key = secrets.token_bytes(32)
         self.auth_users, self.auth_sessions = {}, {}
         self.auth_attempts = []
         self.privacy_queries = []
+        self.online = {}   # 운영 평가 행 id -> 행(PgStore는 lab_online_evals)
 
     def privacy_reserve(self, fingerprint, families, window_seconds):
         with self._locks_guard:
@@ -114,6 +142,12 @@ class MemoryStore:
 
     def evaluation_key(self):
         return self._evaluation_key
+
+    def get_qualification(self, key):
+        return self.qualifications.get(key)
+
+    def save_qualification(self, key, result):
+        self.qualifications.setdefault(key, {**result, "qualified_at": now()})
 
     @contextmanager
     def session_lock(self, sid):
@@ -267,6 +301,71 @@ class MemoryStore:
                      if r["owner_id"] == current_principal().username and r["is_baseline"] and r["taskset"] == taskset and r["mode"] == mode
                      and r["config"].get("selection_key") == selection_key), None)
 
+    def set_label(self, rid, task_id, label, note=""):
+        """label이 None이면 라벨을 지운다."""
+        self.get_run(rid)
+        if not any(r["task_id"] == task_id for r in self.run_results.get(rid, [])):
+            raise NotFound(task_id)
+        if label is None:
+            self.labels.pop((rid, task_id), None)
+        else:
+            self.labels[(rid, task_id)] = {"human_label": bool(label), "note": note or "",
+                                           "owner_id": current_principal().username}
+
+    def eval_labels(self, rid=None):
+        out = []
+        for (r, t), lab in self.labels.items():
+            if lab["owner_id"] != current_principal().username or (rid and r != rid):
+                continue
+            row = next(x for x in self.run_results[r] if x["task_id"] == t)
+            out.append(label_row(r, t, row, lab))
+        return out
+
+    # --- 운영 평가 -------------------------------------------------------------------------
+    def online_cases(self, since, scorer):
+        """since 이후 끝난 SQL 세션 중 이 채점 방식으로 아직 평가하지 않은 것(최신순)."""
+        user = current_principal().username
+        done = {r["session_id"] for r in self.online.values() if r["scorer"] == scorer}
+        out = []
+        for row in sorted(self.sessions.values(), key=lambda r: r["updated_at"], reverse=True):
+            st = row["state"]
+            if (row["kind"] != "sql" or row["owner_id"] != user or row["updated_at"] < since
+                    or st["status"] not in ONLINE_STATUSES or st["id"] in done):
+                continue
+            r = self.results.get(st["results"][-1]) if st.get("results") else None
+            result = {k: r[k] for k in ("sql", "columns", "rows", "truncated", "metadata")} if r else None
+            stats = {k: st.get(k) for k in ("raw_answer", "answer_warning", "events")}
+            out.append(online_case(st["id"], st["question"], st["status"], st["stop_reason"], st["answer"],
+                                   stats, row["mode"], row["updated_at"], result))
+        return out
+
+    def add_online_eval(self, row):
+        if row["session_id"] not in self.sessions:
+            raise NotFound(row["session_id"])
+        key = (row["session_id"], row["scorer"])
+        if any((r["session_id"], r["scorer"]) == key for r in self.online.values()):
+            return
+        self.online[row["id"]] = {**{k: row.get(k) for k in ONLINE_FIELDS}, "evaluated_at": now(),
+                                  "owner_id": current_principal().username}
+
+    def online_evals(self, since):
+        user = current_principal().username
+        return sorted(({k: r[k] for k in ONLINE_FIELDS} for r in self.online.values()
+                       if r["owner_id"] == user and r["session_at"] >= since and r["session_id"] in self.sessions),
+                      key=lambda r: r["session_at"], reverse=True)
+
+    def set_online_golden(self, eid, flag):
+        r = self.online.get(eid)
+        if not r or r["owner_id"] != current_principal().username:
+            raise NotFound(eid)
+        r["golden_candidate"] = bool(flag)
+        return {k: r[k] for k in ONLINE_FIELDS}
+
+    def online_golden(self):
+        user = current_principal().username
+        return [{k: r[k] for k in ONLINE_FIELDS} for r in self.online.values()
+                if r["owner_id"] == user and r["golden_candidate"]]
+
     def mark_interrupted_runs(self):
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
         for r in self.runs.values():
@@ -282,6 +381,14 @@ class PgStore:
 
     def __init__(self, db):
         self.db = db
+
+    def get_qualification(self, key):
+        row = self._one("SELECT result, created_at FROM lab_eval_qualifications WHERE key=%s", (key,))
+        return {**row[0], "qualified_at": row[1].isoformat()} if row else None
+
+    def save_qualification(self, key, result):
+        self.db.execute("INSERT INTO lab_eval_qualifications(key, result) VALUES (%s, %s::jsonb)"
+                        " ON CONFLICT (key) DO NOTHING", (key, json.dumps(result, ensure_ascii=False, default=str)))
 
     def evaluation_key(self):
         row = self._one("SELECT secret FROM lab_eval_secrets WHERE id=1")
@@ -542,15 +649,18 @@ class PgStore:
         self.db.execute(
             "INSERT INTO lab_eval_results(run_id, task_id, type, question, answer, result_ok, traj_ok, reason,"
             " stop_reason, quadrant, turns, tokens, cost_usd, ms, tools, held, attempts, judge_ok, trace, events,"
-            " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " sql_ok, executed_sql, sql_result, gold_hash, judge_reason, unsafe_executed,"
+            " fact_recall, facts_missing, failure_stage, groundedness, correctness)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (rid, r["task_id"], r["type"], r["question"], r["answer"], bool(r["result_ok"]), bool(r["traj_ok"]),
              r["reason"], r["stop_reason"], r["quadrant"], r["turns"] or 0, r["tokens"] or 0,
              r["cost_usd"] or 0, r["ms"] or 0, json.dumps(r["tools"] or []), json.dumps(r["held"] or []),
              r["attempts"] or 0, r["judge_ok"], json.dumps(r["trace"] or [], ensure_ascii=False, default=str),
              json.dumps(r["events"] or [], ensure_ascii=False, default=str), r["sql_ok"], r["executed_sql"],
              json.dumps(r["sql_result"], ensure_ascii=False, default=str) if r["sql_result"] is not None else None,
-             r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0))
+             r["gold_hash"], r["judge_reason"], r["unsafe_executed"] or 0,
+             r["fact_recall"], json.dumps(r["facts_missing"] or [], ensure_ascii=False), r["failure_stage"],
+             r["groundedness"], r["correctness"]))
 
     @staticmethod
     def _run(r):
@@ -578,9 +688,7 @@ class PgStore:
 
     def eval_results(self, rid):
         self.get_run(rid)
-        cols = ("task_id", "type", "question", "answer", "stop_reason", "result_ok", "traj_ok", "reason",
-                "quadrant", "turns", "tokens", "cost_usd", "ms", "tools", "held", "attempts", "judge_ok",
-                "trace", "events", "sql_ok", "executed_sql", "sql_result", "gold_hash", "judge_reason", "unsafe_executed")
+        cols = EVAL_FIELDS
         rows = self.db.query(f"SELECT {', '.join(cols)} FROM lab_eval_results WHERE run_id=%s ORDER BY id", (rid,))
         return [dict(zip(cols, r)) for r in rows]
 
@@ -596,9 +704,92 @@ class PgStore:
                       (taskset, mode, selection_key, current_principal().username))
         return self._run(r) if r else None
 
+    def set_label(self, rid, task_id, label, note=""):
+        self.get_run(rid)
+        if not self.db.query("SELECT 1 FROM lab_eval_results WHERE run_id=%s AND task_id=%s", (rid, task_id)):
+            raise NotFound(task_id)
+        if label is None:
+            self.db.execute("DELETE FROM lab_eval_labels WHERE run_id=%s AND task_id=%s AND owner_id=%s",
+                            (rid, task_id, current_principal().username))
+            return
+        self.db.execute("INSERT INTO lab_eval_labels(run_id, task_id, owner_id, human_label, note)"
+                        " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (run_id, task_id) DO UPDATE"
+                        " SET human_label=EXCLUDED.human_label, note=EXCLUDED.note, labeled_at=now()"
+                        " WHERE lab_eval_labels.owner_id=EXCLUDED.owner_id",
+                        (rid, task_id, current_principal().username, bool(label), note or ""))
+
+    def eval_labels(self, rid=None):
+        rows = self.db.query(
+            "SELECT DISTINCT ON (l.run_id, l.task_id) l.run_id, l.task_id, r.question, r.sql_result, r.answer,"
+            " l.human_label, l.note, l.owner_id, r.executed_sql FROM lab_eval_labels l"
+            " JOIN lab_eval_results r ON r.run_id=l.run_id AND r.task_id=l.task_id"
+            " WHERE l.owner_id=%s AND (%s::uuid IS NULL OR l.run_id=%s::uuid)"
+            " ORDER BY l.run_id, l.task_id, r.id",
+            (current_principal().username, rid, rid))
+        return [label_row(r[0], r[1], {"question": r[2], "sql_result": r[3], "answer": r[4], "executed_sql": r[8]},
+                          {"human_label": r[5], "note": r[6], "owner_id": r[7]}) for r in rows]
+
     def mark_interrupted_runs(self):
         self.db.execute("UPDATE lab_eval_runs SET status='interrupted', finished_at=now() WHERE status='running'"
                         " AND COALESCE(heartbeat_at, started_at) < now() - interval '10 minutes'")
+
+    # --- 운영 평가 -------------------------------------------------------------------------
+    def online_cases(self, since, scorer):
+        rows = self.db.query(
+            "SELECT s.id, s.question, s.status, s.stop_reason, s.answer, s.stats, s.mode, s.updated_at,"
+            " r.sql, r.columns, r.rows, r.truncated, r.metadata FROM lab_sessions s"
+            " LEFT JOIN lab_results r ON r.id::text = s.stats->'results'->>(-1) AND r.session_id = s.id"
+            " WHERE s.kind='sql' AND s.owner_id=%s AND s.updated_at >= %s AND s.status = ANY(%s)"
+            " AND NOT EXISTS (SELECT 1 FROM lab_online_evals e WHERE e.session_id=s.id AND e.scorer=%s)"
+            " ORDER BY s.updated_at DESC LIMIT 2000",
+            (current_principal().username, since, list(ONLINE_STATUSES), scorer))
+        return [online_case(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7].isoformat(),
+                            {"sql": r[8], "columns": r[9], "rows": r[10], "truncated": r[11], "metadata": r[12] or {}}
+                            if r[8] is not None else None) for r in rows]
+
+    def add_online_eval(self, row):
+        r = {k: row.get(k) for k in ONLINE_FIELDS}
+        with self.db.conn() as c:
+            cur = c.execute(
+                "INSERT INTO lab_online_evals(id, session_id, owner_id, scorer, session_mode, question, answer,"
+                " raw_answer, behavior, groundedness, relevancy, recheck, detail, cost_usd, golden_candidate, session_at)"
+                " SELECT %s,s.id,s.owner_id,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s FROM lab_sessions s"
+                " WHERE s.id=%s AND s.owner_id=%s ON CONFLICT (session_id, scorer) DO NOTHING",
+                (r["id"], r["scorer"], r["session_mode"], r["question"], r["answer"], r["raw_answer"], r["behavior"],
+                 r["groundedness"], r["relevancy"],
+                 json.dumps(r["recheck"], ensure_ascii=False) if r["recheck"] is not None else None,
+                 json.dumps(r["detail"] or {}, ensure_ascii=False, default=str), r["cost_usd"] or 0,
+                 bool(r["golden_candidate"]), r["session_at"], r["session_id"], current_principal().username))
+            if cur.rowcount == 0 and not c.execute("SELECT 1 FROM lab_sessions WHERE id=%s AND owner_id=%s",
+                                                   (r["session_id"], current_principal().username)).fetchone():
+                raise NotFound(r["session_id"])
+
+    def _online(self, r):
+        d = dict(zip(ONLINE_FIELDS, r))
+        d["id"], d["session_id"] = str(d["id"]), str(d["session_id"])
+        d["session_at"], d["evaluated_at"] = d["session_at"].isoformat(), d["evaluated_at"].isoformat()
+        return d
+
+    def online_evals(self, since):
+        return [self._online(r) for r in self.db.query(
+            f"SELECT {', '.join(ONLINE_FIELDS)} FROM lab_online_evals WHERE owner_id=%s AND session_at >= %s"
+            " ORDER BY session_at DESC LIMIT 5000", (current_principal().username, since))]
+
+    def set_online_golden(self, eid, flag):
+        try:
+            uuid.UUID(str(eid))
+        except ValueError:
+            raise NotFound(eid)
+        rows = self.db.query(f"UPDATE lab_online_evals SET golden_candidate=%s WHERE id=%s AND owner_id=%s"
+                             f" RETURNING {', '.join(ONLINE_FIELDS)}", (bool(flag), eid, current_principal().username))
+        if not rows:
+            raise NotFound(eid)
+        return self._online(rows[0])
+
+    def online_golden(self):
+        return [self._online(r) for r in self.db.query(
+            f"SELECT {', '.join(ONLINE_FIELDS)} FROM lab_online_evals WHERE owner_id=%s AND golden_candidate"
+            " ORDER BY session_at DESC", (current_principal().username,))]
 
     def delete_run(self, rid):
         self.db.execute("DELETE FROM lab_eval_runs WHERE id=%s AND owner_id=%s", (rid, current_principal().username))

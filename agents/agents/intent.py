@@ -9,12 +9,26 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-06.1"
+VERSION = "intent-2026-12-09.2"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
                 "date": {"v_budget_daily", "v_campaign_spend"}, "start_date": {"v_campaigns"},
                 "end_date": {"v_campaigns"}}
+# When orders are joined, the period anchors on ordered_at unless the question
+# names another event. "결제일" means payment date only. Session and campaign
+# target questions may anchor on their own date or on the order date (R17).
+EVENT_DATES = ((re.compile(r"결제일"), {"paid_at"}),
+               (re.compile(r"세션"), {"session_date", "ordered_at"}),
+               (re.compile(r"대상\s*지정|지정일"), {"targeted_at", "ordered_at"}))
+# Dimensions a revenue query may join without duplicating payments: each order row
+# points to at most one of them (view -> (parent view, parent's foreign key)).
+# App sessions are excluded because several sessions may link to one order.
+REVENUE_DIMENSIONS = {"v_stores": ("v_orders", "store_id"), "v_customers": ("v_orders", "customer_id"),
+                      "v_campaign_targets": ("v_orders", "campaign_target_id"),
+                      "v_campaigns": ("v_campaign_targets", "campaign_id")}
+# Views whose rows are dated events. A query component that reads one must carry the period.
+FACT_VIEWS = {"v_orders", "v_payments", "v_campaign_targets", "v_app_sessions", "v_budget_daily", "v_campaign_spend"}
 CHANNEL_TABLES = {"v_orders", "v_app_sessions", "v_campaign_targets", "v_campaigns", "v_campaign_spend", "v_budget_daily"}
 PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|금년|"
                     r"(?<!\d)20\d{2}(?!\d)|\d+\s*(?:일|주|월|개월|년|분기)|상반기|하반기")
@@ -64,6 +78,14 @@ def _mandatory(node):
     if isinstance(node, exp.And):
         return _mandatory(node.this) + _mandatory(node.expression)
     return [node] if node is not None and not isinstance(node, (exp.Or, exp.Not)) else []
+
+
+def _zero_default(node):
+    """COALESCE(SUM(...), 0)은 SUM(...)과 같은 매출 정의다(G5d nod-005). 다른 기본값은 그대로 둔다."""
+    if (isinstance(node, exp.Coalesce) and len(node.expressions) == 1
+            and _literal(node.expressions[0]) in ("0", "0.0")):
+        return node.this
+    return node
 
 
 def _literal(node):
@@ -119,9 +141,9 @@ def _store_joined(select, predicates, sources, required_alias=None):
 def _revenue_order(select, predicates, sources):
     if list(sources.values()).count("v_orders") != 1 or list(sources.values()).count("v_payments") != 1:
         return None
-    if any(name not in {"v_orders", "v_payments", "v_stores", "v_customers"} for name in sources.values()):
+    if any(name not in {"v_orders", "v_payments"} | set(REVENUE_DIMENSIONS) for name in sources.values()):
         return None
-    if any(list(sources.values()).count(name) > 1 for name in ("v_stores", "v_customers")):
+    if any(list(sources.values()).count(name) > 1 for name in REVENUE_DIMENSIONS):
         return None
     links = []
     candidates = list(predicates)
@@ -139,12 +161,15 @@ def _revenue_order(select, predicates, sources):
     for order_alias, payment_alias in links:
         valid_dimensions = True
         for alias, table in sources.items():
-            if table not in {"v_stores", "v_customers"}:
+            if table not in REVENUE_DIMENSIONS:
                 continue
-            foreign_key = "store_id" if table == "v_stores" else "customer_id"
+            parent_table, foreign_key = REVENUE_DIMENSIONS[table]
+            parents = [a for a, t in sources.items() if t == parent_table]
+            if parent_table == "v_orders":
+                parents = [order_alias]
             connected = any(isinstance(p, exp.EQ) and any(
                 isinstance(left, exp.Column) and left.table.lower() == alias and left.name.lower() == "id"
-                and isinstance(right, exp.Column) and right.table.lower() == order_alias and right.name.lower() == foreign_key
+                and isinstance(right, exp.Column) and right.table.lower() in parents and right.name.lower() == foreign_key
                 for left, right in ((p.this, p.expression), (p.expression, p.this))) for p in candidates)
             if not connected:
                 valid_dimensions = False
@@ -154,7 +179,7 @@ def _revenue_order(select, predicates, sources):
                        any(isinstance(col, exp.Column) and col.table.lower() == order_alias
                            and col.name.lower() == "status" and _literal(value) == "completed"
                            for col, value in ((p.this, p.expression), (p.expression, p.this))) for p in predicates)
-        projections = [p.this if isinstance(p, exp.Alias) else p for p in select.expressions]
+        projections = [_zero_default(p.this if isinstance(p, exp.Alias) else p) for p in select.expressions]
         amount = any(isinstance(agg, exp.Sum) and isinstance(agg.this, exp.Column)
                      and agg.this.table.lower() == payment_alias and agg.this.name.lower() == "amount"
                      for agg in projections)
@@ -179,9 +204,10 @@ def _date_bounds(predicates, start, end, sources, question, required_alias=None)
             continue
         if not _column(col, col.name.lower(), sources, DATE_SOURCES[col.name.lower()]):
             continue
-        if "결제일" in question and col.name.lower() != "paid_at":
+        allowed = next((cols for word, cols in EVENT_DATES if word.search(question or "")), None)
+        if allowed is not None and col.name.lower() not in allowed:
             continue
-        if "결제일" not in question and "v_orders" in sources.values() and col.name.lower() != "ordered_at":
+        if allowed is None and "v_orders" in sources.values() and col.name.lower() != "ordered_at":
             continue
         if required_alias and col.name.lower() == "ordered_at" and col.table.lower() != required_alias:
             continue
@@ -207,6 +233,70 @@ def _date_bounds(predicates, start, end, sources, question, required_alias=None)
     return any(low == start and high == end for low, high in bounds.values())
 
 
+def _components(tree):
+    """WITH 쿼리를 (select, sources, predicates) 조각으로 나눈다(R18).
+
+    지원하는 모양: 각 CTE 본문과 바깥 SELECT가 SELECT 하나이고, 그 안의 하위 쿼리는 WHERE 없이 CTE 이름만
+    읽는다(동점 1위: WHERE n = (SELECT MIN(n) FROM cte)).
+    sources에는 실제 뷰만 넣는다(CTE 이름은 뺀다). 그 밖의 모양은 None(확인 필요)이다."""
+    if not isinstance(tree, exp.Select) or not tree.args.get("with_") or list(tree.find_all(exp.SetOperation)):
+        return None
+    ctes = tree.args["with_"].expressions
+    names = {c.alias_or_name.lower() for c in ctes}
+    bodies = [c.this for c in ctes]
+    outer = tree.copy()
+    outer.set("with_", None)
+    parts = []
+    for body in [*bodies, outer]:
+        if not isinstance(body, exp.Select):
+            return None
+        # 하위 쿼리는 CTE 이름만 읽을 때 허용한다(예: 동점 1위를 모두 고르는 = (SELECT MIN(n) FROM cte)).
+        nested = [s for s in body.find_all(exp.Select) if s is not body]
+        if any(t.name.lower() not in names for s in nested for t in s.find_all(exp.Table)):
+            return None
+        if any(s.args.get("where") for s in nested):
+            return None
+        tables = list(body.find_all(exp.Table))
+        sources = {t.alias_or_name.lower(): t.name.lower() for t in tables if t.name.lower() not in names}
+        where = body.args.get("where")
+        parts.append((body, sources, _mandatory(where.this) if where else []))
+    return parts
+
+
+def _unwrap_top(tree):
+    """동점 1위 모양 WITH t AS (S) SELECT ... FROM t WHERE m = (SELECT MAX|MIN(m) FROM t)이면 S를 돌려준다.
+
+    바깥은 1위 값과 같은 행만 남기므로 조건(기간·채널·점포·매출 정의)은 S에서 확인하면 된다. 아니면 그대로."""
+    with_ = tree.args.get("with_") if isinstance(tree, exp.Select) else None
+    if not with_ or len(with_.expressions) != 1 or not isinstance(with_.expressions[0].this, exp.Select):
+        return tree
+    name = with_.expressions[0].alias_or_name.lower()
+    tables = [t.name.lower() for t in tree.find_all(exp.Table)
+              if not any(t in cte.find_all(exp.Table) for cte in with_.expressions)]
+    where = tree.args.get("where")
+    if set(tables) != {name} or tree.args.get("joins") or tree.args.get("group") or not where             or not isinstance(where.this, exp.EQ):
+        return tree
+    left, right = where.this.this, where.this.expression
+    if isinstance(left, exp.Subquery):
+        left, right = right, left
+    sub = right.this if isinstance(right, exp.Subquery) else None
+    if not isinstance(left, exp.Column) or not isinstance(sub, exp.Select) or sub.args.get("where")             or len(sub.expressions) != 1 or not isinstance(sub.expressions[0], (exp.Max, exp.Min)):
+        return tree
+    agg = sub.expressions[0].this
+    if not isinstance(agg, exp.Column) or agg.name.lower() != left.name.lower():
+        return tree
+    return with_.expressions[0].this
+
+
+def _join_predicates(select):
+    """JOIN ON의 필수 조건. 기간 검사에서만 WHERE 조건과 함께 본다(LEFT JOIN ON에 날짜를 거는 경우)."""
+    out = []
+    for j in select.args.get("joins") or []:
+        on = j.args.get("on")
+        out += _mandatory(on) if on is not None else []
+    return out
+
+
 def check_intent(question, sql, answers=()):
     """Return checked conditions and whether a final answer needs review."""
     reset_period = re.compile(r"전체\s*기간|기간\s*(?:제한\s*없|전체)")
@@ -230,23 +320,36 @@ def check_intent(question, sql, answers=()):
     if not (period or channels or stores or revenue):
         return {"version": VERSION, "status": "not_checked", "checks": checks}
     try:
-        tree = sqlglot.parse_one(sql, read="postgres")
+        tree = _unwrap_top(sqlglot.parse_one(sql, read="postgres"))
         selects = list(tree.find_all(exp.Select))
         simple = len(selects) == 1 and not list(tree.find_all(exp.SetOperation))
         select = selects[0] if simple else None
         sources = {t.alias_or_name.lower(): t.name.lower() for t in select.find_all(exp.Table)} if select else {}
         where = select.args.get("where") if select else None
         predicates = _mandatory(where.this) if where else []
+        parts = None if simple else _components(tree)
     except Exception:
-        simple, sources, predicates = False, {}, []
+        simple, sources, predicates, parts = False, {}, [], None
 
     def add(label, ok, reason):
         checks.append({"condition": label, "status": "matched" if ok else "review", "reason": reason if not ok else ""})
 
     revenue_order = (_revenue_order(select, predicates, sources) if revenue and simple
                      and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text) else None)
+    revenue_cte = False
+    if parts and revenue and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text):
+        revenue_cte = any(_revenue_order(sel, preds, srcs) for sel, srcs, preds in parts)
     if period:
-        ok = simple and period[0] == "absolute" and _date_bounds(predicates, period[1], period[2], sources, question, revenue_order)
+        if simple:
+            ok = period[0] == "absolute" and _date_bounds(predicates + _join_predicates(select), period[1], period[2],
+                                                          sources, question, revenue_order)
+        else:
+            # Every CTE (and the outer query) that reads dated events must carry the same period.
+            dated = [(sel, srcs, preds) for sel, srcs, preds in (parts or []) if FACT_VIEWS & set(srcs.values())]
+            ok = bool(dated) and period[0] == "absolute" and all(
+                _date_bounds(preds, period[1], period[2], srcs, question,
+                             _revenue_order(sel, preds, srcs) if revenue else None)
+                for sel, srcs, preds in dated)
         add("기간", ok, "기간의 기준일 또는 SQL 날짜 조건을 자동으로 확인하지 못했습니다.")
     if channels:
         negative = re.search(r"(?:모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외)", channel_text)
@@ -261,7 +364,7 @@ def check_intent(question, sql, answers=()):
               and _store_joined(select, predicates, sources, revenue_order))
         add("점포", ok, "요청한 점포가 실제 조회 조건에 적용됐는지 확인해 주세요.")
     if revenue:
-        ok = bool(revenue_order)
+        ok = bool(revenue_order) or revenue_cte
         add("매출 정의", ok, "완료 주문의 결제 금액 합계와 조인 조건을 확인해 주세요.")
     return {"version": VERSION, "status": "review" if any(c["status"] == "review" for c in checks) else "matched",
             "checks": checks}

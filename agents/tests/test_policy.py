@@ -52,6 +52,53 @@ def test_output_gate_ignores_dates_in_criteria_line():
     assert output_gate("2026-13-45 판교점", seen) == ["45"]
 
 
+# --- G5b: 출력 게이트 오탐(대체 문구 A 12건·C 15건)의 원인별 회귀 ---------------------------------
+def test_output_gate_ignores_privacy_rule_but_not_other_fives():
+    seen = numbers_in('{"rows": [["일반", 104], ["VIP", 26]], "row_count": 2}')
+    assert output_gate("고객 수 5명 미만인 그룹은 제외했습니다. 일반 104명, VIP 26명입니다.", seen) == []
+    assert output_gate("고객 5명 이상인 그룹만 집계했습니다. 일반 104명", seen) == []
+    assert output_gate("가려진 그룹(<5)이 있습니다. 일반 104명", seen) == []
+    # 기준 문구가 아닌 5는 근거 없는 숫자다
+    assert output_gate("일반 104명, 골드 5명입니다.", seen) == ["5"]
+    assert output_gate("주문 5건 이상인 고객", seen) == ["5"]
+
+
+def test_output_gate_ignores_korean_dates():
+    seen = numbers_in('{"rows": [["마케팅", "68.89"]], "row_count": 1}')
+    q = "2025년 3월 부문별 예산의 계획 대비 실집행 비율을 구해 주세요."
+    assert output_gate("2025년 3월 1일부터 4월 1일 전까지 기준, 마케팅 68.89%", seen, q) == []
+    assert output_gate("기간: 2025년 1월 1일 ~ 2025년 2월 28일. 마케팅 68.89%", seen) == []
+    # 범위를 벗어난 달·일은 날짜가 아니다
+    assert output_gate("13월 40일 마케팅 68.89%", seen) == ["13", "40"]
+    assert output_gate("마케팅 68.89%, 영업 72%", seen, q) == ["72"]
+
+
+def test_output_gate_allows_rank_positions_up_to_row_count():
+    seen = numbers_in('{"rows": [["실버", "모바일 앱", 3930000], ["일반", "오프라인", 3668000], '
+                      '["일반", "모바일 앱", 3144000]], "row_count": 3}')
+    answer = "1위 실버·모바일 앱 3,930,000원, 2위 일반·오프라인 3,668,000원, 3위 일반·모바일 앱 3,144,000원"
+    assert output_gate(answer, seen, row_count=3) == []
+    assert output_gate("두 번째로 큰 조합은 2번째 행입니다", seen, row_count=3) == []
+    # 행 수를 넘는 순위는 근거가 없다
+    assert output_gate("4위 일반·모바일 앱", seen, row_count=3) == ["4"]
+    # '등급'의 등은 순위가 아니다
+    assert output_gate("2등급 고객 3,930,000원", seen, row_count=3) == ["2"]
+
+
+def test_output_gate_accepts_percent_of_ratio_and_long_decimals():
+    seen = numbers_in('{"rows": [["A", 0.70771144278606965174], ["B", 12345.666666666667]], "row_count": 2}')
+    assert output_gate("A의 실집행률은 70.77%입니다", seen) == []
+    assert output_gate("A의 실집행률은 70.8%, 약 71%입니다", seen) == []
+    assert output_gate("A 0.708, 평균 12,345.67원(12,345.667원, 약 12,346원)", seen) == []
+    # 비율의 ×100 계산식은 결과 값이 아니다
+    assert output_gate("실집행 ÷ 계획 × 100으로 계산해 A는 70.77%입니다", seen) == []
+    # 근거와 다른 백분율·소수는 막는다
+    assert output_gate("A의 실집행률은 72.77%입니다", seen) == ["72.77"]
+    assert output_gate("평균 12,355.67원", seen) == ["12355.67"]
+    # 100%라는 값 자체는 계산식이 아니다
+    assert output_gate("A의 달성률은 100%입니다", seen) == ["100"]
+
+
 def test_mask_small_groups():
     cols = ["grade", "customer_count", "sales"]
     rows = [["VIP", 3, 100], ["골드", 120, 200], ["실버", 0, 0]]

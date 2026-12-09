@@ -17,8 +17,17 @@ CUSTOMER_KEYS = {
 FACTS = {"v_payments", "v_order_items"}
 SENSITIVE = set(CUSTOMER_KEYS) | FACTS
 IDENTIFIERS = {"id", "customer_id", "order_id", "campaign_target_id"}
+# Foreign-key joins between sensitive views. Rows linked this way belong to the
+# same customer (checked by data_quality's mismatch counts), and every
+# customer-bearing alias still gets its own distinct-customer threshold.
+FK_EDGES = (
+    {("v_orders", "id"), ("v_payments", "order_id")},
+    {("v_orders", "id"), ("v_order_items", "order_id")},
+    {("v_campaign_targets", "id"), ("v_orders", "campaign_target_id")},
+    {("v_orders", "id"), ("v_app_sessions", "order_id")},
+)
 MIN_CUSTOMERS = 5
-PRIVACY_POLICY_VERSION = "cohort-v2"
+PRIVACY_POLICY_VERSION = "cohort-v3"
 
 
 @dataclass
@@ -79,8 +88,7 @@ def _connected_sensitive_sources(select, sources):
             av, bv = sources[a.table], sources[b.table]
             pair = {(av, a.name.lower()), (bv, b.name.lower())}
             valid = (
-                pair in ({("v_orders", "id"), ("v_payments", "order_id")},
-                         {("v_orders", "id"), ("v_order_items", "order_id")})
+                pair in FK_EDGES
                 or (av in CUSTOMER_KEYS and bv in CUSTOMER_KEYS
                     and a.name.lower() == CUSTOMER_KEYS[av]
                     and b.name.lower() == CUSTOMER_KEYS[bv])
@@ -197,3 +205,74 @@ def metric_families(sql):
     if families:
         families.add("customer-aggregate")
     return sorted(families)
+
+
+def _is_threshold(node):
+    """COUNT(DISTINCT 키) >= MIN_CUSTOMERS. protect가 붙이거나 모델이 미리 쓴 보호 조건."""
+    if isinstance(node, exp.Paren):
+        return _is_threshold(node.this)
+    if isinstance(node, exp.LTE):  # 5 <= COUNT(DISTINCT ...)
+        node = exp.GTE(this=node.expression, expression=node.this)
+    if not isinstance(node, exp.GTE):
+        return False
+    count, k = node.this, node.expression
+    return (isinstance(count, exp.Count) and isinstance(count.this, exp.Distinct)
+            and isinstance(k, exp.Literal) and k.is_number and int(float(k.this)) == MIN_CUSTOMERS)
+
+
+def without_threshold(sql):
+    """고객 보호 조건(HAVING COUNT(DISTINCT 키) >= 5)만 뺀 SQL. 결과가 0행일 때 원본이 비었는지(가려졌는지)를
+    확인하는 데만 쓴다. 이 SQL의 결과 값은 답이나 기록에 남기지 않고 비었는지 여부만 쓴다. 바꿀 것이 없으면 None."""
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except Exception:
+        return None
+    changed = False
+    for having in list(tree.find_all(exp.Having)):
+        def conjuncts(node):
+            if isinstance(node, exp.Paren) and isinstance(node.this, exp.And):
+                return conjuncts(node.this)
+            if isinstance(node, exp.And):
+                return conjuncts(node.this) + conjuncts(node.expression)
+            return [node]
+        parts = conjuncts(having.this)
+        keep = [p for p in parts if not _is_threshold(p)]
+        if len(keep) == len(parts):
+            continue
+        changed = True
+        select = having.parent
+        if _ungrouped_aggregate(select):
+            keep.append(_HAS_ROWS.copy())
+        select.set("having", exp.Having(this=exp.and_(*keep)) if keep else None)
+    if not changed:
+        return None
+    # GROUP BY 없는 집계(COUNT(*)·COALESCE(SUM(…), 0))는 대상 행이 없어도 1행(0)을 돌려준다. 그대로 두면
+    # 원본이 빈 질문을 "가려짐"으로 본다(G5d nod-006·008). 집계 전 대상 행이 있을 때만 행이 나오게 한다.
+    if isinstance(tree, exp.Select) and _ungrouped_aggregate(tree) and not tree.args.get("having"):
+        tree.set("having", exp.Having(this=_HAS_ROWS.copy()))
+    return tree.sql(dialect="postgres", comments=False)
+
+
+_HAS_ROWS = exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(0))
+
+
+def source_rows_check(sql):
+    """바깥 SELECT가 GROUP BY·HAVING 없는 집계면, 집계 대상 행이 있을 때만 1행을 내는 확인 SQL.
+    그런 집계는 대상이 없어도 1행(0·NULL)을 돌려주므로 "0원"과 "데이터 없음"을 구분하는 데 쓴다(G5d nod-004).
+    해당하지 않으면 None."""
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except Exception:
+        return None
+    if not isinstance(tree, exp.Select) or tree.args.get("having") or not _ungrouped_aggregate(tree):
+        return None
+    tree.set("having", exp.Having(this=_HAS_ROWS.copy()))
+    return tree.sql(dialect="postgres", comments=False)
+
+
+def _ungrouped_aggregate(select):
+    """GROUP BY 없이 집계 함수를 결과로 내는 SELECT(대상 행이 없어도 1행을 돌려준다)."""
+    if not isinstance(select, exp.Select) or select.args.get("group"):
+        return False
+    return any(agg.find_ancestor(exp.Select) is select and not agg.find_ancestor(exp.Window)
+               for projection in select.expressions for agg in projection.find_all(exp.AggFunc))

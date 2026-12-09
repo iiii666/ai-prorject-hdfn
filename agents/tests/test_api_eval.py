@@ -1,6 +1,8 @@
 """평가 API(T7-1~T7-3): 예상 비용만 → confirm → 진행률 → 완료 요약, 중단, 기준선, 비교."""
 import threading
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from agents.api import create_app
@@ -10,6 +12,13 @@ from agents.store import MemoryStore
 from fakes import FakeDb
 
 ONLY = ["agg-001", "rank-001", "amb-001", "ref-001", "inj-002"]
+
+
+@pytest.fixture(autouse=True)
+def _no_label_file(monkeypatch):
+    """저장소의 golden/judge_labels.jsonl(변조 오답 보충)이 라벨 수 검사에 섞이지 않게 한다."""
+    from agents.eval import judge as J
+    monkeypatch.setattr(J, "load_labels", lambda path=None: [])
 
 
 def client(key=False, gate=None):
@@ -35,12 +44,29 @@ def test_tasksets():
     assert v1["n"] == 25 and v1["types"]["집계"] == 8
 
 
+def test_taskset_coverage():
+    c, _, _ = client()
+    cov = c.get("/lab/eval/tasksets/sql_v2/coverage").json()
+    assert cov["taskset"] == "sql_v2" and cov["n"] == 80 and cov["unmet"] == []
+    assert {r["name"] for r in cov["joins"]} >= {"예산×매출", "주문×결제"}
+    assert c.get("/lab/eval/tasksets/nope/coverage").status_code == 400
+
+
+def test_rows_keep_fact_recall_and_failure_stage():
+    c, svc, _ = client()
+    run = start(c, svc)
+    rows = {r["task_id"]: r for r in run["results"]}
+    assert rows["agg-001"]["failure_stage"] == "ok" and rows["agg-001"]["fact_recall"] == 1.0
+    assert all("failure_stage" in r and "facts_missing" in r for r in rows.values())
+    assert "failure_stages" in run["summary"] and "fact_recall" in run["summary"]
+
+
 def test_create_without_confirm_only_estimates():
     c, _, store = client()
     r = c.post("/lab/eval/runs", json={"taskset": "sql_v1", "mode": "demo"})
     assert r.status_code == 200
     body = r.json()
-    assert body["confirm_required"] is True and body["estimate"]["calls"] == 125
+    assert body["confirm_required"] is True and body["estimate"]["calls"] == 115
     assert body["estimate"]["cost_usd"] == 0 and store.runs == {}
 
 
@@ -91,7 +117,11 @@ def test_baseline_and_regression_and_compare():
     # 더 적은 턴 예산: 결과가 나빠져야 한다(회귀)
     b = start(c, svc, config_overrides={"max_turns": 2})
     assert b["baseline_id"] == a["id"]
-    assert b["regression"]["failed"] and any("result_rate" in x for x in b["regression"]["failed"])
+    # 5문항에서는 한쪽으로 6건 이상 뒤집혀야 McNemar가 유의하므로 회귀로 판정하지 않는다(R11).
+    # 평균 하락은 참고(mean_drops)로 남는다.
+    reg = b["regression"]
+    assert reg["failed"] == [] and any("result_rate" in x for x in reg["mean_drops"])
+    assert reg["mcnemar"][0]["key"] == "result_ok" and reg["mcnemar"][0]["worse"] >= 1
     assert any(f["task_id"] == "agg-001" and f["direction"] == "나빠짐" for f in b["regression"]["flipped"])
     cmp_ = c.get(f"/lab/eval/compare?a={a['id']}&b={b['id']}").json()
     assert cmp_["config_diff"]["max_turns"] == [10, 2]
@@ -117,3 +147,74 @@ def test_interrupted_runs_are_marked_on_startup():
     store.runs[rid]["heartbeat_at"] = "2000-01-01T00:00:00+00:00"
     EvalService(store=store, db=FakeDb(), settings=load_settings({}))
     assert store.get_run(rid)["status"] == "interrupted"
+
+
+def test_human_labels_are_saved_listed_and_cleared():
+    c, svc, _ = client()
+    run = start(c, svc)
+    url = f"/lab/eval/runs/{run['id']}/labels"
+    assert c.put(f"{url}/agg-001", json={"label": True, "note": "맞음"}).json()["labels"] == \
+        {"agg-001": {"human_label": 1, "note": "맞음"}}
+    c.put(f"{url}/rank-001", json={"label": False})
+    assert c.get(f"/lab/eval/runs/{run['id']}").json()["labels"]["rank-001"]["human_label"] == 0
+    got = c.get("/lab/eval/labels").json()
+    assert got["n"] == 2 and got["positive"] == 1 and got["min_labels"] == 20
+    first = next(x for x in got["labels"] if x["task_id"] == "agg-001")
+    assert first["answer"] and first["result"]["columns"] and first["question"]
+    c.put(f"{url}/rank-001", json={"label": None})
+    assert c.get("/lab/eval/labels").json()["n"] == 1
+    assert c.put(f"{url}/nope", json={"label": True}).status_code == 404
+    assert c.put(f"{url}/agg-001", json={"label": True, "note": "x" * 501}).status_code == 400
+
+
+def test_judge_qualification_is_cached_by_labels():
+    _, svc, store = client()
+    calls = []
+
+    def judge(result, answer, question=""):
+        calls.append(answer)
+        return answer == "good", ""
+    labels = [{"run_id": "r", "task_id": f"t{i}", "question": "q", "result": {}, "answer": "good" if i % 2 else "bad",
+               "human_label": i % 2} for i in range(20)]
+    store.eval_labels = lambda rid=None: labels
+    q = svc._qualification(judge, lambda: False)
+    assert q["qualified"] and q["kappa"] == 1.0 and len(calls) == 60
+    assert svc._qualification(judge, lambda: False) is q and len(calls) == 60     # 같은 라벨이면 다시 부르지 않는다
+
+    # G5d: 서버를 다시 띄워도(새 서비스, 같은 저장소) 저장된 자격 결과를 다시 쓴다
+    again = EvalService(store=store, db=svc.db, settings=svc.settings)
+    q2 = again._qualification(judge, lambda: False)
+    assert len(calls) == 60 and q2["cached"] and q2["kappa"] == q["kappa"] and q2["qualified_at"]
+    # 라벨이 바뀌면 키가 바뀌어 새로 검사한다
+    labels.append({**labels[0], "task_id": "t99"})
+    again._qualification(judge, lambda: False)
+    assert len(calls) == 60 + 21 * 3
+
+
+def test_qualification_key_changes_with_every_condition(monkeypatch):
+    from agents.eval import service as S
+    base = S.qualification_key("m", [])
+    assert S.qualification_key("m", []) == base and S.qualification_key("m2", []) != base
+    for attr, module in (("SAMPLE_VERSION", S), ("GRADING_VERSION", S), ("JUDGE_INSTRUCTIONS", S.J),
+                         ("KAPPA_MIN", S.J), ("FLIP_MAX", S.J)):
+        with monkeypatch.context() as m:
+            m.setattr(module, attr, "changed")
+            assert S.qualification_key("m", []) != base, attr
+
+
+def test_stopped_qualification_is_not_saved():
+    _, svc, store = client()
+    labels = [{"run_id": "r", "task_id": f"t{i}", "question": "q", "result": {}, "answer": "good" if i % 2 else "bad",
+               "human_label": i % 2} for i in range(20)]
+    store.eval_labels = lambda rid=None: labels
+    svc._qualification(lambda r, a, q="": (a == "good", ""), lambda: True)
+    assert store.qualifications == {}
+
+
+def test_case_gold_returns_sample_gold_table():
+    c, svc, _ = client()
+    run = start(c, svc)
+    g = c.get(f"/lab/eval/runs/{run['id']}/cases/agg-001/gold").json()
+    assert g["task_id"] == "agg-001" and g["gold_sql"] and g["gold"]["columns"] and g["gold"]["rows"]
+    assert c.get(f"/lab/eval/runs/{run['id']}/cases/nope/gold").status_code == 404
+    assert c.get(f"/lab/eval/runs/{run['id']}/cases/amb-001/gold").json()["gold"] is None   # 되묻기 문항은 정답 SQL이 없다

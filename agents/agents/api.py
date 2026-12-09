@@ -54,7 +54,7 @@ class LoginBody(BaseModel):
     password: str = Field(min_length=1, max_length=512)
 
 
-def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None, auth=None) -> FastAPI:
+def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None, auth=None, online=None) -> FastAPI:
     app = FastAPI(title="AI 에이전트 랩", docs_url=None, redoc_url=None)
     store = sql.store if sql is not None else (evals.store if evals is not None else None)
     auth = auth or (AuthService(store) if settings.auth_mode == "shared" and store is not None else None)
@@ -206,5 +206,9 @@ def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None, aut
     if evals is not None:
         from .eval.routes import mount
         mount(app, evals, ApiError)
+
+    if online is not None:
+        from .eval.online_service import mount as mount_online
+        mount_online(app, online, ApiError)
 
     return app

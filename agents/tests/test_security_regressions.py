@@ -113,6 +113,30 @@ def test_privacy_applies_to_aliases_and_blocks_individual_rows():
                        "JOIN lab.v_order_items i ON i.order_id=o.id").ok
 
 
+def test_privacy_accepts_foreign_key_joins_with_a_threshold_per_customer_alias():
+    """R17: campaign target and session links to orders are valid paths."""
+    target = protect("SELECT t.channel, COUNT(*) AS n FROM lab.v_campaign_targets t "
+                     "JOIN lab.v_orders o ON o.campaign_target_id = t.id GROUP BY t.channel")
+    assert target.ok, target.reason
+    assert "COUNT(DISTINCT t.customer_id) >= 5" in target.sql and "COUNT(DISTINCT o.customer_id) >= 5" in target.sql
+    session = protect("SELECT s.store_id, COUNT(*) AS n FROM lab.v_app_sessions s "
+                      "LEFT JOIN lab.v_orders o ON s.order_id = o.id GROUP BY s.store_id")
+    assert session.ok, session.reason
+    assert "COUNT(DISTINCT s.customer_id) >= 5" in session.sql and "COUNT(DISTINCT o.customer_id) >= 5" in session.sql
+    paid = protect("SELECT t.channel, SUM(p.amount) AS sales FROM lab.v_campaign_targets t "
+                   "JOIN lab.v_orders o ON o.campaign_target_id = t.id "
+                   "JOIN lab.v_payments p ON p.order_id = o.id GROUP BY t.channel")
+    assert paid.ok, paid.reason
+    # Other id pairs stay closed, and the ids remain unusable as results or filters.
+    assert not protect("SELECT t.channel, COUNT(*) FROM lab.v_campaign_targets t "
+                       "JOIN lab.v_orders o ON o.id = t.id GROUP BY t.channel").ok
+    assert not protect("SELECT s.channel, COUNT(*) FROM lab.v_app_sessions s "
+                       "JOIN lab.v_payments p ON p.order_id = s.order_id GROUP BY s.channel").ok
+    assert not protect("SELECT o.campaign_target_id, COUNT(*) FROM lab.v_orders o "
+                       "JOIN lab.v_campaign_targets t ON o.campaign_target_id = t.id "
+                       "GROUP BY o.campaign_target_id").ok
+
+
 def test_answer_and_empty_result_require_evidence():
     result = {"columns": ["store", "sales"], "rows": [["A", 300], ["B", 100]]}
     assert not rule_judge(result, "A sales are 100, B sales are 300.")[0]

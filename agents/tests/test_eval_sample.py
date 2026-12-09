@@ -96,3 +96,22 @@ def test_sample_runs_on_postgresql_without_reading_or_writing_customer_ledger(pg
         if reservation:
             pg.execute("DELETE FROM lab_privacy_queries WHERE id=%s AND owner_id=%s", (reservation["id"], owner))
         reset_principal(token)
+
+
+@pytest.mark.pg
+def test_sample_gold_has_single_ranking_winner_and_empty_no_data(pg):
+    """순위 문항은 1위가 하나여야 한다. 균등 분포면 3자 동점이 되어 LIMIT 1이 임의 행을 고른다."""
+    from agents.eval.grade import top_group
+    with pg.evaluation_snapshot() as snapshot:
+        db = SampleDatabase(snapshot)
+        for t in load_taskset("sql_v1"):
+            if not t["gold_sql"]:
+                continue
+            rows = db.run_readonly(t["gold_sql"], limit=500, timeout_ms=15000)["rows"]
+            if t["expect"]["no_data"]:
+                assert rows == [], t["id"]
+                continue
+            assert rows, t["id"]
+            if t["compare"] == "top1":
+                assert "limit" not in t["gold_sql"].lower(), t["id"]
+                assert len(top_group({"rows": rows})) == 1, (t["id"], rows)

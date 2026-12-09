@@ -35,4 +35,6 @@ def build_app():
         evals = EvalService(store=store, db=db, settings=SETTINGS)
     except ImportError:
         pass
-    return create_app(settings=SETTINGS, db=db, sql=sql, evals=evals)
+    from .eval.online_service import OnlineEvalService
+    online = OnlineEvalService(store=store, settings=SETTINGS)
+    return create_app(settings=SETTINGS, db=db, sql=sql, evals=evals, online=online)

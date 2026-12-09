@@ -47,7 +47,7 @@ with sync_playwright() as p:
     expect(page.get_by_role('heading', name='에이전트 평가', exact=True)).to_be_visible(timeout=30000)
     page.get_by_role('combobox', name='평가 모드', exact=True).select_option('demo')
     page.get_by_role('button', name='예상 비용 확인', exact=True).click()
-    expect(page.get_by_text('예상 호출 125회', exact=False)).to_be_visible(timeout=30000)
+    expect(page.get_by_text('예상 호출 115회', exact=False)).to_be_visible(timeout=30000)
     page.get_by_role('button', name='평가 실행', exact=True).click()
     # 이전 실행이 먼저 보일 수 있으므로 새 실행의 진행률이 나타났다 사라지는 것을 기다린다.
     head = page.locator('.lab-run-head h3')

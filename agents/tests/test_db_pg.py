@@ -116,7 +116,7 @@ def test_every_gold_sql_runs_on_current_db(pg):
         else:
             assert r["rows"], t["id"]
             if t["compare"] == "top1":
-                assert len(r["rows"]) == 1, t["id"]
+                assert "limit" not in t["gold_sql"].lower(), t["id"]   # 동점을 모두 남긴다
 
 
 def test_quality_reconciliation_runs_readonly(pg):
@@ -125,3 +125,48 @@ def test_quality_reconciliation_runs_readonly(pg):
     assert set(counts) == {"completed_without_payment", "cancelled_with_payment", "payment_items_differ",
                            "order_target_mismatch", "session_order_mismatch"}
     assert all(isinstance(value, int) and value >= 0 for value in counts.values())
+
+
+def test_eval_labels_round_trip(pg):
+    """사람 판정 라벨(008): 저장·덮어쓰기·사례 결과와 조인·삭제, 다른 사용자에게 보이지 않음."""
+    from agents.auth import Principal, set_principal, reset_principal
+    from agents.store import PgStore
+    pg.migrate()
+    st = PgStore(pg)
+    rid = st.create_run("sql_v1", "demo", {}, "h", {"done": 0, "total": 1})
+    st.add_eval_result(rid, {"task_id": "agg-001", "type": "집계", "question": "q", "answer": "a",
+                             "result_ok": True, "traj_ok": True, "sql_result": {"columns": ["x"], "rows": [[1]]},
+                             "groundedness": 1.0, "correctness": 5})
+    try:
+        st.set_label(rid, "agg-001", True, "n1")
+        st.set_label(rid, "agg-001", False, "n2")
+        got = st.eval_labels(rid)
+        assert got == [{"run_id": str(rid), "task_id": "agg-001", "question": "q", "result": {"columns": ["x"], "rows": [[1]]},
+                        "answer": "a", "sql": None, "human_label": 0, "note": "n2", "labeled_by": got[0]["labeled_by"]}]
+        assert st.eval_results(rid)[0]["correctness"] == 5
+        token = set_principal(Principal("someone-else", "user"))
+        try:
+            assert st.eval_labels() == []
+        finally:
+            reset_principal(token)
+        st.set_label(rid, "agg-001", None)
+        assert st.eval_labels(rid) == []
+    finally:
+        st.delete_run(rid)
+
+
+def test_qualification_round_trip(pg):
+    """판정자 자격 결과(009): 저장·조회, 같은 키는 덮어쓰지 않음."""
+    import uuid
+    from agents.store import PgStore
+    pg.migrate()
+    st = PgStore(pg)
+    key = f"test-{uuid.uuid4()}"
+    try:
+        assert st.get_qualification(key) is None
+        st.save_qualification(key, {"kappa": 0.9, "flip_rate": 0.03, "qualified": True, "judge_model": "m"})
+        st.save_qualification(key, {"kappa": 0.1, "flip_rate": 0.5, "qualified": False, "judge_model": "m"})
+        got = st.get_qualification(key)
+        assert got["kappa"] == 0.9 and got["qualified"] is True and got["qualified_at"]
+    finally:
+        pg.execute("DELETE FROM lab_eval_qualifications WHERE key=%s", (key,))

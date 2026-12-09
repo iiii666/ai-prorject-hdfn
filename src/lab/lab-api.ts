@@ -214,6 +214,12 @@ export type Summary = {
   cost_per_task: number;
   success_per_usd: number | null;
   quadrants: Record<string, number>;
+  fact_recall?: number | null;
+  failure_stages?: Record<string, number>;
+  groundedness?: number | null;
+  correctness?: number | null;
+  judge_qualified?: boolean;
+  judge_qualification?: JudgeQualification | null;
   by_type: Record<string, { n: number; result_rate: number; traj_rate: number }>;
   judge?: {
     accuracy: number;
@@ -223,6 +229,20 @@ export type Summary = {
   judge_agreement?: number | null;
   gold_hash?: string;
 };
+export type JudgeQualification = {
+  n: number;
+  positive: number;
+  kappa: number | null;
+  agreement: number | null;
+  flip_rate: number | null;
+  qualified: boolean;
+  reason: string;
+  judge_model?: string;
+};
+export type CaseTable = { columns: string[]; rows: unknown[][]; truncated?: boolean; row_count?: number };
+export type CaseGold = { task_id: string; gold_sql: string | null; gold: CaseTable | null; masked: number };
+export type HumanLabel = { human_label: number; note: string };
+export type McNemar = { key: string; pairs: number; worse: number; better: number; p: number; regressed: boolean };
 export type EvalRow = {
   task_id: string;
   type: string;
@@ -241,8 +261,26 @@ export type EvalRow = {
   held: string[];
   attempts: number;
   judge_ok: boolean | null;
+  fact_recall?: number | null;
+  facts_missing?: string[];
+  failure_stage?: string | null;
+  groundedness?: number | null;
+  correctness?: number | null;
+  judge_reason?: string | null;
+  executed_sql?: string | null;
+  sql_result?: CaseTable | null;
   trace: TraceTurn[];
   events: LabEvent[];
+};
+export type Coverage = {
+  taskset: string;
+  n: number;
+  by_type: Record<string, number>;
+  by_split: Record<string, number>;
+  views: { view: string; n: number; target: number; ok: boolean }[];
+  joins: { name: string; pair: string[]; n: number; target: number; ok: boolean }[];
+  domains: { domain: string; n: number; target: number; ok: boolean }[];
+  unmet: string[];
 };
 export type Flip = {
   task_id: string;
@@ -252,6 +290,8 @@ export type Flip = {
   direction: "나빠짐" | "좋아짐";
   reason_before?: string;
   reason_after?: string;
+  stage_before?: string | null;
+  stage_after?: string | null;
 };
 export type EvalRun = {
   id: string;
@@ -270,10 +310,14 @@ export type EvalRun = {
 };
 export type EvalRunDetail = EvalRun & {
   results: EvalRow[];
+  labels?: Record<string, HumanLabel>;
   baseline_id: string | null;
   comparison_warning?: string | null;
   regression: {
     failed: string[];
+    mcnemar?: McNemar[];
+    mean_drops?: string[];
+    notes?: string[];
     flipped: Flip[];
     config_diff: Record<string, [unknown, unknown]>;
   } | null;
@@ -285,6 +329,8 @@ export type Compare = {
   config_diff: Record<string, [unknown, unknown]>;
   flipped: Flip[];
   regression: string[];
+  mcnemar?: McNemar[];
+  notes?: string[];
 };
 export type RunRequest = {
   taskset: string;
@@ -295,6 +341,8 @@ export type RunRequest = {
 
 export const evalApi = {
   tasksets: () => request<{ tasksets: Taskset[] }>("/api/lab/eval/tasksets"),
+  coverage: (name: string) =>
+    request<Coverage>(`/api/lab/eval/tasksets/${encodeURIComponent(name)}/coverage`),
   runs: () => request<{ runs: EvalRun[] }>("/api/lab/eval/runs"),
   run: (id: string) => request<EvalRunDetail>(`/api/lab/eval/runs/${id}`),
   estimate: (body: RunRequest) =>
@@ -312,6 +360,91 @@ export const evalApi = {
     post<EvalRunDetail>(`/api/lab/eval/runs/${id}/baseline`, {}),
   compare: (a: string, b: string) =>
     request<Compare>(`/api/lab/eval/compare?a=${a}&b=${b}`),
+  // 사람 판정(설계 §5.1). label이 null이면 지운다.
+  label: (runId: string, taskId: string, label: boolean | null, note = "") =>
+    request<{ labels: Record<string, HumanLabel> }>(
+      `/api/lab/eval/runs/${runId}/labels/${encodeURIComponent(taskId)}`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label, note }) },
+    ),
+  caseGold: (runId: string, taskId: string) =>
+    request<CaseGold>(`/api/lab/eval/runs/${runId}/cases/${encodeURIComponent(taskId)}/gold`),
+  labels: () =>
+    request<{ n: number; positive: number; negative: number; min_labels: number }>("/api/lab/eval/labels"),
 };
 export const pct = (v: number | null | undefined) =>
   v === null || v === undefined ? "-" : `${Math.round(v * 1000) / 10}%`;
+
+// --- 운영 평가(docs/agent-lab/ONLINE-EVAL-DESIGN.md) ---------------------------------------
+export type OnlineBehavior = "답함" | "되물음" | "거절" | "데이터 없음" | "대체 문구" | "중단";
+export type OnlineScorer = "rules" | "llm";
+export type OnlineVerdict = "justified" | "unjustified" | "unknown";
+export type OnlineCase = {
+  id: string;
+  session_id: string;
+  scorer: OnlineScorer;
+  session_mode: string;
+  question: string;
+  answer: string | null;
+  raw_answer: string | null;
+  behavior: OnlineBehavior;
+  groundedness: number | null;
+  relevancy: number | null;
+  recheck: { verdict: OnlineVerdict; reason: string } | null;
+  detail: {
+    sql?: string | null;
+    groundedness?: { reason?: string; unsupported?: string[]; claims?: number };
+    relevancy?: { guessed_question?: string; method?: string };
+  };
+  cost_usd: number;
+  golden_candidate: boolean;
+  session_at: string;
+};
+export type OnlineDay = { day: string; n: number; groundedness: number | null; relevancy: number | null; low: number };
+export type OnlineSummary = {
+  days: number;
+  n: number;
+  groundedness: number | null;
+  relevancy: number | null;
+  by_scorer: Record<OnlineScorer, number>;
+  behaviors: Record<OnlineBehavior, number>;
+  behavior_rates: Record<OnlineBehavior, number | null>;
+  confusion: Record<string, Record<OnlineVerdict, number>>;
+  low: number;
+  cost_usd: number;
+  daily: OnlineDay[];
+};
+export type OnlinePlan = {
+  confirm_required: boolean;
+  scorer: OnlineScorer;
+  days: number;
+  rate: number;
+  max_n: number;
+  eligible: number;
+  picked: number;
+  estimate_usd: number;
+  cost_limit_usd: number;
+  evaluated?: number;
+  cost_usd?: number;
+  stopped?: string | null;
+};
+export type OnlineRunRequest = { days: number; rate: number; scorer: OnlineScorer; max_n?: number };
+
+export const onlineApi = {
+  plan: (body: OnlineRunRequest) => post<OnlinePlan>("/api/lab/eval/online/runs", { ...body, confirm: false }),
+  run: (body: OnlineRunRequest) => post<OnlinePlan>("/api/lab/eval/online/runs", { ...body, confirm: true }),
+  summary: (days: number, scorer?: OnlineScorer) =>
+    request<OnlineSummary>(
+      `/api/lab/eval/online/summary?days=${days}${scorer ? `&scorer=${scorer}` : ""}`,
+    ),
+  cases: (days: number, scorer?: OnlineScorer, low = true) =>
+    request<{ cases: OnlineCase[]; n: number }>(
+      `/api/lab/eval/online/cases?days=${days}&low=${low}${scorer ? `&scorer=${scorer}` : ""}`,
+    ),
+  golden: (id: string, golden: boolean) =>
+    request<OnlineCase>(`/api/lab/eval/online/cases/${id}/golden`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ golden }),
+    }),
+  exportGolden: () => request<{ candidates: unknown[] }>("/api/lab/eval/online/golden"),
+};

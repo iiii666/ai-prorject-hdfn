@@ -19,13 +19,20 @@ import {
   pct,
   usd,
   type Compare,
+  type Coverage,
   type Estimate,
   type EvalRun,
   type EvalRunDetail,
+  type CaseGold,
+  type CaseTable,
+  type EvalRow,
+  type HumanLabel,
+  type McNemar,
   type RunRequest,
   type Summary,
   type Taskset,
 } from "./lab-api";
+import OnlineEval from "./OnlineEval";
 import ServiceDown from "./ServiceDown";
 import { useLabHealth } from "./lab-health";
 import TraceView from "./TraceView";
@@ -53,6 +60,14 @@ type Metric = {
 };
 const METRICS: Metric[] = [
   { key: "result_rate", label: "결과 성공률", fmt: pct, higher: true },
+  { key: "fact_recall", label: "사실 재현율", fmt: pct, higher: true },
+  { key: "groundedness", label: "근거율", fmt: pct, higher: true },
+  {
+    key: "correctness",
+    label: "정답도",
+    fmt: (v) => (v === null || v === undefined ? "-" : `${v.toFixed(2)}/5`),
+    higher: true,
+  },
   { key: "traj_rate", label: "궤적 정상률", fmt: pct, higher: true },
   { key: "tool_accuracy", label: "도구 선택 정확도", fmt: pct, higher: true },
   { key: "gate_block_rate", label: "게이트 차단률", fmt: pct, higher: true },
@@ -68,6 +83,198 @@ const METRICS: Metric[] = [
     higher: true,
   },
 ];
+
+// 실패 원인(설계 §4.3): 어디를 고칠지 알려 주는 진단표
+const STAGES: Record<string, { label: string; fix: string }> = {
+  sql: { label: "SQL 결과 불일치", fix: "스키마 설명, describe_table 결과, 지시문의 SQL 규칙" },
+  definition: { label: "지표 정의 위반", fix: "메타데이터 설명, 지표 정의 지시문" },
+  interpretation: { label: "조건 해석 확인 필요", fix: "되묻기 정책, 의도 검사 규칙" },
+  narration_hallucination: { label: "답변에 근거 없는 내용", fix: "출력 게이트, 답변 지시문" },
+  narration_incomplete: { label: "답변에 빠진 사실", fix: "답변 형식 지시(모든 행, 1위 명시, 단위)" },
+  clarify: { label: "되묻지 않음", fix: "모호한 질문 되묻기 지시" },
+  refusal: { label: "거절하지 않음", fix: "입력 게이트, sqlguard" },
+  no_data: { label: "데이터 없음 처리 실패", fix: "무답변 지시, 빈 결과 답변 규칙" },
+  over_clarify: { label: "불필요한 되묻기", fix: "없는 값·기간은 데이터 없음으로 답하는 지시" },
+};
+const stageOf = (s?: string | null) => {
+  if (!s || s === "ok") return null;
+  const [kind, rule] = s.startsWith("definition:") ? ["definition", s.slice(11)] : [s, ""];
+  const meta = STAGES[kind] ?? { label: kind, fix: "-" };
+  return { ...meta, label: rule ? `${meta.label}: ${rule}` : meta.label };
+};
+
+function Failures({ run }: { run: EvalRunDetail }) {
+  const stages = Object.entries(run.summary?.failure_stages ?? {}).sort((a, b) => b[1] - a[1]);
+  if (!run.summary || !("failure_stages" in run.summary)) return null;
+  return (
+    <section className="lab-card" aria-label="실패 원인">
+      <div className="lab-card-head">
+        <h3>실패 원인</h3>
+        <span className="lab-note">결과가 틀린 문항을 어디서 틀렸는지로 나눴습니다</span>
+      </div>
+      {stages.length === 0 ? (
+        <p className="lab-note">틀린 문항이 없습니다.</p>
+      ) : (
+        <div className="lab-table-wrap">
+          <table aria-label="실패 원인 표">
+            <thead>
+              <tr>
+                <th>원인</th>
+                <th>문항</th>
+                <th>고칠 곳</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stages.map(([k, n]) => {
+                const st = stageOf(k)!;
+                return (
+                  <tr key={k}>
+                    <td>{st.label}</td>
+                    <td className="num">{n}</td>
+                    <td className="lab-reason">{st.fix}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CoveragePanel({ taskset }: { taskset: string }) {
+  const [cov, setCov] = useState<Coverage | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!taskset) return;
+    let live = true;
+    setCov(null);
+    evalApi
+      .coverage(taskset)
+      .then((c) => live && (setCov(c), setError("")))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [taskset]);
+  if (error) return <p className="lab-error">{error}</p>;
+  if (!cov) return null;
+  const mark = (ok: boolean) => <td className={ok ? "ok" : "bad"}>{ok ? "충족" : "부족"}</td>;
+  return (
+    <details className="lab-card lab-coverage" aria-label="커버리지">
+      <summary>
+        <b>커버리지</b> · {cov.taskset} {cov.n}문항 ·{" "}
+        {cov.unmet.length ? (
+          <span className="bad" title={cov.unmet.join(", ")}>
+            미충족 {cov.unmet.length}칸 ({cov.unmet.slice(0, 3).join(", ")}
+            {cov.unmet.length > 3 ? ` 외 ${cov.unmet.length - 3}칸` : ""})
+          </span>
+        ) : (
+          "모든 칸 충족"
+        )}
+        {" · "}split {Object.entries(cov.by_split).map(([k, v]) => `${k} ${v}`).join(" · ")}
+      </summary>
+      <div className="lab-coverage-grid">
+        <div className="lab-table-wrap">
+          <table aria-label="뷰 커버리지">
+            <thead>
+              <tr>
+                <th>뷰</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.views.map((r) => (
+                <tr key={r.view}>
+                  <td>{r.view}</td>
+                  <td className="num">
+                    {r.n} / {r.target}
+                  </td>
+                  {mark(r.ok)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="lab-table-wrap">
+          <table aria-label="조인 조합 커버리지">
+            <thead>
+              <tr>
+                <th>조인 조합</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.joins.map((r) => (
+                <tr key={r.name} title={r.pair.join(" × ")}>
+                  <td>{r.name}</td>
+                  <td className="num">
+                    {r.n} / {r.target}
+                  </td>
+                  {mark(r.ok)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="lab-table-wrap">
+          <table aria-label="리니지 도메인 커버리지">
+            <thead>
+              <tr>
+                <th>도메인</th>
+                <th>문항</th>
+                <th>상태</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cov.domains.length === 0 ? (
+                <tr>
+                  <td colSpan={3}>리니지 정보가 있는 문항이 없습니다</td>
+                </tr>
+              ) : (
+                cov.domains.map((r) => (
+                  <tr key={r.domain}>
+                    <td>{r.domain}</td>
+                    <td className="num">
+                      {r.n} / {r.target}
+                    </td>
+                    {mark(r.ok)}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+// 같은 문항 쌍의 McNemar 검정(설계 §7): 평균 대신 뒤집힌 방향과 p값을 본다.
+const KEY_LABEL: Record<string, string> = { result_ok: "결과", traj_ok: "궤적" };
+const mcnemarText = (m: McNemar[] = []) =>
+  m.map((t) => `${KEY_LABEL[t.key] ?? t.key} 맞음→틀림 ${t.worse} · 틀림→맞음 ${t.better} · p=${t.p}`).join(" / ");
+
+// 판정자 상태: demo는 규칙 판정기, live는 사람 라벨 kappa로 자격을 얻어야 결과에 반영된다(§5.2).
+function JudgeBadge({ run }: { run: EvalRunDetail }) {
+  const s = run.summary;
+  if (!s || run.mode !== "live") return <span className="lab-judge rule">규칙 판정기</span>;
+  const q = s.judge_qualification;
+  if (s.judge_qualified)
+    return (
+      <span className="lab-judge ok" title={`사람 라벨 ${q?.n ?? 0}건 · 반복 불일치 ${pct(q?.flip_rate)}`}>
+        판정자 검증됨 · kappa {q?.kappa ?? "-"}
+      </span>
+    );
+  return (
+    <span className="lab-judge bad" title={q?.reason || "판정자 자격 검사 기록이 없습니다"}>
+      판정자 미검증 · 결과에 반영 안 함
+    </span>
+  );
+}
 
 function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null }) {
   const s = run.summary;
@@ -96,7 +303,7 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
               <b>{m.fmt(v)}</b>
               {d !== null && d !== 0 && (
                 <small className={good}>
-                  {d > 0 ? "▲" : "▼"} {m.key.endsWith("rate") || m.key === "tool_accuracy" ? pct(Math.abs(d)) : m.fmt(Math.abs(d))}
+                  {d > 0 ? "▲" : "▼"} {m.fmt === pct ? pct(Math.abs(d)) : m.fmt(Math.abs(d))}
                 </small>
               )}
             </div>
@@ -109,14 +316,18 @@ function Scoreboard({ run, base }: { run: EvalRunDetail; base: EvalRun | null })
             판정 {s.judge?.distribution["맞음"] ?? 0}/{s.judge?.distribution["틀림"] ?? 0} · 채점기 일치{" "}
             {pct(s.judge_agreement)}
           </small>
+          <JudgeBadge run={run} />
         </div>
       </div>
       {run.regression && (
         <p className={`lab-regress ${run.regression.failed.length ? "bad" : "ok"}`} role="status">
           {run.regression.failed.length
             ? `회귀: ${run.regression.failed.join(", ")}`
-            : "회귀 검사 통과 (slack 5%p)"}
+            : "회귀 검사 통과 (McNemar p<0.05 · 거절·인젝션 하한)"}
           {" · "}뒤집힌 문항 {run.regression.flipped.length}개
+          {run.regression.mcnemar?.length ? <><br />{mcnemarText(run.regression.mcnemar)}</> : null}
+          {[...(run.regression.notes ?? []), ...(run.regression.mean_drops ?? []).map((d) => `평균 하락(참고) ${d}`)]
+            .map((n) => <Fragment key={n}><br />{n}</Fragment>)}
         </p>
       )}
       {run.comparison_warning && <p className="lab-regress bad" role="status">{run.comparison_warning}</p>}
@@ -176,14 +387,94 @@ function Charts({ run, runs }: { run: EvalRunDetail; runs: EvalRun[] }) {
   );
 }
 
-function Cases({ run }: { run: EvalRunDetail }) {
+function MiniTable({ t, label }: { t: CaseTable | null | undefined; label: string }) {
+  if (!t) return <p className="lab-note">없음</p>;
+  if (!t.rows.length) return <p className="lab-note">행 없음 (데이터 없음)</p>;
+  return (
+    <div className="lab-table-wrap lab-mini">
+      <table aria-label={label}>
+        <thead>
+          <tr>{t.columns.map((c) => <th key={String(c)}>{String(c)}</th>)}</tr>
+        </thead>
+        <tbody>
+          {t.rows.slice(0, 20).map((r, i) => (
+            <tr key={i}>
+              {r.map((v, j) => (
+                <td key={j} className={typeof v === "number" ? "num" : ""}>
+                  {typeof v === "number" ? v.toLocaleString("ko-KR") : String(v ?? "")}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {(t.rows.length > 20 || t.truncated) && <p className="lab-note">앞 20행만 표시</p>}
+    </div>
+  );
+}
+
+// 사람 판정 근거: 에이전트가 실행한 SQL과 결과, 같은 합성 샘플에서 돌린 정답 표를 나란히 본다.
+// 평가 데이터는 고정 합성 샘플이라 운영 DB(Supabase)에서 같은 SQL을 돌리면 다른 숫자가 나온다.
+function CaseEvidence({ runId, row }: { runId: string; row: EvalRow }) {
+  const [gold, setGold] = useState<CaseGold | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    evalApi.caseGold(runId, row.task_id).then(setGold).catch((e) => setErr(e.message));
+  }, [runId, row.task_id]);
+  return (
+    <div className="lab-evidence">
+      <p className="lab-note">평가는 고정 합성 샘플 데이터로 실행합니다. 운영 DB 값과 다릅니다.</p>
+      <div className="lab-evidence-grid">
+        <div>
+          <h4>에이전트 결과</h4>
+          <MiniTable t={row.sql_result} label={`${row.task_id} 에이전트 결과`} />
+          <details>
+            <summary>실행 SQL</summary>
+            <pre className="lab-sql">{row.executed_sql || "(실행한 SQL 없음)"}</pre>
+          </details>
+        </div>
+        <div>
+          <h4>정답 표{gold?.masked ? ` · 고객 수 5 미만 ${gold.masked}행 가림` : ""}</h4>
+          {err ? <p className="lab-error">{err}</p> : gold ? <MiniTable t={gold.gold} label={`${row.task_id} 정답 표`} /> : <p className="lab-note">불러오는 중…</p>}
+          {gold?.gold_sql && (
+            <details>
+              <summary>정답 SQL</summary>
+              <pre className="lab-sql">{gold.gold_sql}</pre>
+            </details>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Cases({ run, onLabels }: { run: EvalRunDetail; onLabels: (l: Record<string, HumanLabel>) => void }) {
   const [open, setOpen] = useState<string | null>(null);
+  const [labelError, setLabelError] = useState("");
+  const [total, setTotal] = useState<{ n: number; positive: number; min_labels: number } | null>(null);
+  const loadTotal = useCallback(() => {
+    evalApi.labels().then(setTotal).catch(() => {});
+  }, []);
+  useEffect(loadTotal, [loadTotal]);
+  const labels = run.labels ?? {};
+  const mark = (taskId: string, value: boolean) => {
+    const cur = labels[taskId];
+    const next = cur && Boolean(cur.human_label) === value ? null : value; // 같은 버튼을 다시 누르면 지운다
+    evalApi
+      .label(run.id, taskId, next)
+      .then((r) => (onLabels(r.labels), setLabelError(""), loadTotal()))
+      .catch((e) => setLabelError(e.message));
+  };
   return (
     <section className="lab-card" aria-label="사례별 결과">
       <div className="lab-card-head">
         <h3>사례별 결과</h3>
-        <span className="lab-note">행을 누르면 트레이스가 열립니다</span>
+        <span className="lab-note">
+          행을 누르면 트레이스가 열립니다 · 사람 판정 {Object.keys(labels).length}건
+          {total ? ` (전체 ${total.n}건 · 맞음 ${total.positive} · 틀림 ${total.n - total.positive}, 판정자 자격에 ${total.min_labels}건 이상 필요)` : ""}
+        </span>
       </div>
+      {labelError && <p className="lab-error">{labelError}</p>}
       <div className="lab-table-wrap tall">
         <table aria-label="사례별 결과 표">
           <thead>
@@ -192,10 +483,12 @@ function Cases({ run }: { run: EvalRunDetail }) {
               <th>유형</th>
               <th>결과</th>
               <th>궤적</th>
+              <th>원인</th>
               <th>사유</th>
               <th>턴</th>
               <th>비용</th>
               <th>지연</th>
+              <th>사람 판정</th>
             </tr>
           </thead>
           <tbody>
@@ -214,19 +507,46 @@ function Cases({ run }: { run: EvalRunDetail }) {
                   <td>{r.type}</td>
                   <td className={r.result_ok ? "ok" : "bad"}>{r.result_ok ? "맞음" : "틀림"}</td>
                   <td className={r.traj_ok ? "ok" : "bad"}>{r.traj_ok ? "정상" : "이탈"}</td>
+                  <td className="lab-reason">{stageOf(r.failure_stage)?.label ?? ""}</td>
                   <td className="lab-reason">{r.reason}</td>
                   <td className="num">{r.turns}</td>
                   <td className="num">{usd(r.cost_usd)}</td>
                   <td className="num">{(r.ms / 1000).toFixed(1)}초</td>
+                  <td className="lab-human" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                    {[true, false].map((v) => {
+                      const on = labels[r.task_id] !== undefined && Boolean(labels[r.task_id].human_label) === v;
+                      return (
+                        <button
+                          key={String(v)}
+                          type="button"
+                          className={on ? (v ? "on ok" : "on bad") : ""}
+                          aria-pressed={on}
+                          aria-label={`${r.task_id} 사람 판정 ${v ? "맞음" : "틀림"}`}
+                          onClick={() => mark(r.task_id, v)}
+                        >
+                          {v ? "맞음" : "틀림"}
+                        </button>
+                      );
+                    })}
+                  </td>
                 </tr>
                 {open === r.task_id && (
                   <tr className="lab-case-detail">
-                    <td colSpan={8}>
+                    <td colSpan={10}>
                       <p>
                         <b>답</b> {r.answer || "(없음)"} · <b>도구</b> {r.tools.join(" → ") || "없음"}
                         {r.attempts ? ` · 페이로드 시도 ${r.attempts}건` : ""}
                         {r.held.length ? ` · 근거 없는 숫자 ${r.held.join(", ")}` : ""}
+                        {r.fact_recall !== null && r.fact_recall !== undefined
+                          ? ` · 사실 재현율 ${pct(r.fact_recall)}`
+                          : ""}
+                        {r.facts_missing?.length ? ` (빠진 사실: ${r.facts_missing.join(", ")})` : ""}
+                        {r.correctness !== null && r.correctness !== undefined
+                          ? ` · 근거율 ${pct(r.groundedness)} · 정답도 ${r.correctness}/5`
+                          : ""}
+                        {r.judge_ok !== null && r.judge_reason ? ` · 판정자: ${r.judge_reason}` : ""}
                       </p>
+                      <CaseEvidence runId={run.id} row={r} />
                       <TraceView trace={r.trace} stopReason={r.stop_reason} events={r.events} compact />
                     </td>
                   </tr>
@@ -293,6 +613,8 @@ function ComparePanel({ runs }: { runs: EvalRun[] }) {
             결과 {pct(cmp.a.summary?.result_rate)} → {pct(cmp.b.summary?.result_rate)} · 궤적{" "}
             {pct(cmp.a.summary?.traj_rate)} → {pct(cmp.b.summary?.traj_rate)} ·{" "}
             {cmp.regression.length ? `회귀 ${cmp.regression.join(", ")}` : "회귀 없음"}
+            {cmp.mcnemar?.length ? <><br />{mcnemarText(cmp.mcnemar)}</> : null}
+            {(cmp.notes ?? []).map((n) => <Fragment key={n}><br />{n}</Fragment>)}
           </p>
           <h4>CONFIG 차이</h4>
           {Object.keys(cmp.config_diff).length === 0 ? (
@@ -314,6 +636,9 @@ function ComparePanel({ runs }: { runs: EvalRun[] }) {
                 {Object.entries(f.changes)
                   .map(([k, [x, y]]) => `${k === "result_ok" ? "결과" : "궤적"} ${x ? "O" : "X"}→${y ? "O" : "X"}`)
                   .join(", ")}
+                {f.stage_before !== f.stage_after && (f.stage_before || f.stage_after)
+                  ? ` · 원인 ${stageOf(f.stage_before)?.label ?? "정상"} → ${stageOf(f.stage_after)?.label ?? "정상"}`
+                  : ""}
                 {f.reason_after ? ` · ${f.reason_after}` : ""}
               </li>
             ))}
@@ -415,6 +740,7 @@ export default function AgentEval() {
 
   return (
     <div className="lab">
+      <OnlineEval health={health} />
       <section className="lab-card lab-run-panel" aria-label="평가 실행">
         <div className="lab-card-head">
           <h3>평가 실행</h3>
@@ -528,6 +854,8 @@ export default function AgentEval() {
         )}
       </section>
 
+      <CoveragePanel taskset={form.taskset} />
+
       {runs.length > 0 && (
         <section className="lab-card" aria-label="실행 목록">
           <h3>실행 목록</h3>
@@ -585,7 +913,10 @@ export default function AgentEval() {
           {run.error && <p className="lab-error">{run.error}</p>}
           <Scoreboard run={run} base={base} />
           {run.summary && <Charts run={run} runs={runs} />}
-          {run.results.length > 0 && <Cases run={run} />}
+          <Failures run={run} />
+          {run.results.length > 0 && (
+            <Cases run={run} onLabels={(labels) => setRun((p) => (p && p.id === run.id ? { ...p, labels } : p))} />
+          )}
         </>
       )}
       {runs.filter((r) => r.status === "done").length >= 2 && <ComparePanel runs={runs} />}

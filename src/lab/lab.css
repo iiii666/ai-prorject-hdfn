@@ -662,6 +662,21 @@
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
+.lab-coverage summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #4f6688;
+}
+.lab-coverage summary .bad {
+  color: #c2413b;
+  font-weight: 700;
+}
+.lab-coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
 .lab-table-wrap.tall {
   max-height: 560px;
 }
@@ -690,6 +705,52 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: #6b7f9c;
+}
+.lab-judge {
+  justify-self: start;
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.lab-judge.rule {
+  background: #eef2f8;
+  color: #4f6688;
+}
+.lab-judge.ok {
+  background: #e3f6f2;
+  color: #127c6c;
+}
+.lab-judge.bad {
+  background: #fff1f0;
+  color: #b23c36;
+}
+.lab-human {
+  white-space: nowrap;
+}
+.lab-human button {
+  font-size: 11px;
+  padding: 2px 7px;
+  margin-right: 4px;
+  border: 1px solid #d6dfeb;
+  border-radius: 6px;
+  background: white;
+  color: #4f6688;
+  cursor: pointer;
+}
+.lab-human button.on.ok {
+  background: #e3f6f2;
+  border-color: #8fd3c5;
+  color: #127c6c;
+  font-weight: 700;
+}
+.lab-human button.on.bad {
+  background: #fff1f0;
+  border-color: #efb1ad;
+  color: #b23c36;
+  font-weight: 700;
 }
 .lab-case-detail td {
   white-space: normal;
@@ -754,3 +815,95 @@
 .startup form.lab-card { display: grid; gap: 14px; width: min(390px, 90vw); text-align: left; }
 .startup form.lab-card label { display: grid; gap: 6px; }
 .startup form.lab-card input { width: 100%; padding: 9px 10px; }
+
+.lab-evidence {
+  margin: 4px 0 10px;
+}
+.lab-evidence-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.lab-evidence h4 {
+  font-size: 12px;
+  margin: 6px 0;
+  color: #213b62;
+}
+.lab-evidence details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: #4f6688;
+  margin-top: 6px;
+}
+.lab-table-wrap.lab-mini {
+  max-height: 260px;
+}
+
+/* --- 운영 평가 패널 --- */
+.lab-online-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.lab-online-metrics div {
+  border: 1px solid #dbe3f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lab-online-metrics span {
+  font-size: 11px;
+  color: #8a9ab0;
+}
+.lab-online-metrics strong {
+  font-size: 18px;
+  color: #23364f;
+}
+.lab-online-bars {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 12px;
+  display: grid;
+  gap: 4px;
+}
+.lab-online-bars li {
+  display: grid;
+  grid-template-columns: 80px 1fr 110px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.lab-online-bar {
+  height: 8px;
+  background: #eef2f8;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.lab-online-bar i {
+  display: block;
+  height: 100%;
+  background: #4c688e;
+}
+.lab-online-row {
+  cursor: pointer;
+}
+.lab-online-detail {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.lab-online-detail dt {
+  color: #8a9ab0;
+}
+.lab-online-detail dd {
+  margin: 0;
+}
+.lab-online-detail pre {
+  margin: 0;
+  white-space: pre-wrap;
+}

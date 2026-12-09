@@ -55,6 +55,10 @@ jobs:
       - name: Agent lab demo evaluation
         working-directory: agents
         run: uv run python -m agents.eval --taskset sql_v1 --mode demo
+      - name: Agent lab golden dataset check
+        working-directory: agents
+        # 정답 SQL이 합성 샘플에서 실행·결정적이고 정책·의도 검사를 통과하는지 본다(LLM 비용 없음).
+        run: uv run python -m agents.eval.golden check
       - name: Install browser test dependencies
         run: |
           python3 -m venv /tmp/dw-browser-venv

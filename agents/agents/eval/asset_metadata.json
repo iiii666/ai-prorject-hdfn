@@ -1,0 +1,151 @@
+{
+  "_comment": "데이터 리니지 메타데이터의 원본. server/fixtures/db.mjs 시드가 읽고, agents/agents/eval/asset_metadata.json은 평가용 사본이다(내용이 같은지 agents 테스트가 확인한다).",
+  "assets": [
+    {
+      "id": "stores",
+      "type": "SOURCE",
+      "domain": "공통",
+      "description": "점포 기준정보",
+      "owner": "영업관리팀"
+    },
+    {
+      "id": "products",
+      "type": "SOURCE",
+      "domain": "매출",
+      "description": "상품·상품군·가격",
+      "owner": "상품기획팀"
+    },
+    {
+      "id": "customers",
+      "type": "SOURCE",
+      "domain": "고객",
+      "description": "가상 고객과 회원 등급",
+      "owner": "CRM팀"
+    },
+    {
+      "id": "orders",
+      "type": "SOURCE",
+      "domain": "매출",
+      "description": "주문 원장 (취소 포함)",
+      "owner": "커머스플랫폼팀"
+    },
+    {
+      "id": "order_items",
+      "type": "SOURCE",
+      "domain": "매출",
+      "description": "주문별 상품·수량·단가",
+      "owner": "커머스플랫폼팀"
+    },
+    {
+      "id": "payments",
+      "type": "SOURCE",
+      "domain": "매출",
+      "description": "완료 주문의 결제 금액",
+      "owner": "커머스플랫폼팀"
+    },
+    {
+      "id": "campaigns",
+      "type": "SOURCE",
+      "domain": "캠페인",
+      "description": "캠페인 일정과 채널",
+      "owner": "마케팅팀"
+    },
+    {
+      "id": "campaign_targets",
+      "type": "SOURCE",
+      "domain": "캠페인",
+      "description": "캠페인별 대상 고객",
+      "owner": "CRM팀"
+    },
+    {
+      "id": "campaign_spend",
+      "type": "SOURCE",
+      "domain": "예산",
+      "description": "캠페인별 일 예산·실집행",
+      "owner": "마케팅팀"
+    },
+    {
+      "id": "app_sessions",
+      "type": "SOURCE",
+      "domain": "앱",
+      "description": "앱 방문·조회·장바구니·구매 세션",
+      "owner": "디지털서비스팀"
+    },
+    {
+      "id": "budget_daily",
+      "type": "SOURCE",
+      "domain": "예산",
+      "description": "일·점포·채널·부문별 예산과 목표",
+      "owner": "재무팀"
+    },
+    {
+      "id": "dw_fact_orders",
+      "type": "WAREHOUSE",
+      "domain": "매출",
+      "description": "완료 주문과 결제의 조인 뷰",
+      "owner": "Data Platform"
+    },
+    {
+      "id": "mart_sales_daily",
+      "type": "DATA MART",
+      "domain": "매출",
+      "description": "일·점포·채널별 매출 집계 뷰",
+      "owner": "데이터분석팀"
+    },
+    {
+      "id": "mart_customer_ltv",
+      "type": "DATA MART",
+      "domain": "고객",
+      "description": "전체 이력의 고객 구매·생애가치 뷰",
+      "owner": "CRM팀"
+    },
+    {
+      "id": "report_sales",
+      "type": "CONSUMPTION",
+      "domain": "매출",
+      "description": "매출 집계와 점포명 조회 뷰",
+      "owner": "데이터분석팀"
+    },
+    {
+      "id": "report_customers",
+      "type": "CONSUMPTION",
+      "domain": "고객",
+      "description": "고객 생애가치 조회 뷰",
+      "owner": "CRM팀"
+    }
+  ],
+  "edges": [
+    [
+      "orders",
+      "dw_fact_orders"
+    ],
+    [
+      "payments",
+      "dw_fact_orders"
+    ],
+    [
+      "dw_fact_orders",
+      "mart_sales_daily"
+    ],
+    [
+      "dw_fact_orders",
+      "mart_customer_ltv"
+    ],
+    [
+      "customers",
+      "mart_customer_ltv"
+    ],
+    [
+      "mart_sales_daily",
+      "report_sales"
+    ],
+    [
+      "stores",
+      "report_sales"
+    ],
+    [
+      "mart_customer_ltv",
+      "report_customers"
+    ]
+  ]
+}

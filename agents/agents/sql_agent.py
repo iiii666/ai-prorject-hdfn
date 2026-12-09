@@ -62,25 +62,31 @@ def held_numbers(s: AgentState) -> list[str]:
     """출력 게이트: 최종 답의 숫자 중 도구 결과(근거)에 없던 것."""
     if s.stop_reason != "완료":
         return []
-    seen = set()
+    seen, count = set(), 0
     calls = {m["call_id"]: m.get("name") for m in s.messages if m.get("type") == "function_call"}
     for m in reversed(s.messages):
         if m.get("type") == "function_call_output" and calls.get(m["call_id"]) == "run_sql" \
                 and not m["output"].startswith("error"):
             try:
                 payload = json.loads(_strip(m["output"]))
+                count = int(payload.get("row_count", 0) or 0)
                 seen = numbers_in(json.dumps({"rows": payload.get("rows", []),
-                                              "row_count": payload.get("row_count", 0)}, ensure_ascii=False))
+                                              "row_count": count}, ensure_ascii=False))
             except (TypeError, ValueError):
-                seen = set()
+                seen, count = set(), 0
             break
-    return output_gate(s.answer or "", seen, s.question)
+    return output_gate(s.answer or "", seen, s.question, row_count=count)
 
 
 def _strip(out: str) -> str:
     if out.startswith("<데이터>"):
         out = out[len("<데이터>\n"): out.rfind("\n</데이터>")]
     return out
+
+
+def privacy_filtered(result):
+    """고객 보호 기준이 결과를 가렸을 수 있으면 True. 0행인데 원본도 비었다고 확인되면 False다."""
+    return protect(result["sql"]).applied and (result.get("metadata") or {}).get("privacy_masked") is not False
 
 
 def result_meets_policy(result):
@@ -93,7 +99,16 @@ def result_meets_policy(result):
 
 
 def verify_answer(s, store):
-    """Apply the same conservative answer gate in interactive and eval runs."""
+    """Apply the same conservative answer gate in interactive and eval runs.
+
+    게이트가 답을 바꾸면 바꾸기 전 답을 raw_answer에 한 번만 남긴다(운영 평가가 대체가 지나쳤는지 본다)."""
+    before = s.answer
+    _verify_answer(s, store)
+    if before and s.answer != before and s.raw_answer is None:
+        s.raw_answer = before
+
+
+def _verify_answer(s, store):
     s.held = held_numbers(s)
     if s.stop_reason != "완료" or not s.answer:
         return
@@ -107,12 +122,25 @@ def verify_answer(s, store):
             s.answer = "질문의 조건과 조회 결과가 일치하는지 확인하지 못했습니다. 조건을 확인하고 다시 질문해 주세요."
             return
         if protect(r["sql"]).applied and not r["rows"]:
+            # G5b: 원본도 비었으면 보호 문구를 붙이지 않는다. 확인하지 못했으면 예전처럼 두 경우를 함께 말한다.
             s.held = []
-            s.answer_warning = "고객 보호 기준이 적용되어 원본 데이터가 없는지 확인할 수 없습니다."
-            s.answer = "조건에 맞는 데이터가 없거나 공개할 수 있는 고객 수에 미달했습니다."
+            masked = (r.get("metadata") or {}).get("privacy_masked")
+            if masked is False:
+                s.answer = "조건에 맞는 데이터가 없습니다."
+            elif masked:
+                s.answer_warning = "조건에 맞는 그룹이 모두 고객 5명 미만이라 값을 공개하지 않았다."
+                s.answer = "조건에 맞는 데이터가 공개 기준 고객 수에 미달해 공개할 수 없습니다."
+            else:
+                s.answer_warning = "고객 보호 기준이 적용되어 원본 데이터가 없는지 확인할 수 없습니다."
+                s.answer = "조건에 맞는 데이터가 없거나 공개할 수 있는 고객 수에 미달했습니다."
+            return
+        if not r["rows"]:
+            # G5d nod-002: 0행인데 모델이 기간·조건을 풀어 쓴 답은 게이트에 걸려 대체 문구가 됐다. 0행은 데이터 없음이다.
+            s.held = []
+            s.answer = "조건에 맞는 데이터가 없습니다."
             return
         seen = numbers_in(json.dumps({"rows": r["rows"], "row_count": len(r["rows"])}, ensure_ascii=False))
-        s.held = output_gate(s.answer, seen, s.question)
+        s.held = output_gate(s.answer, seen, s.question, row_count=len(r["rows"]))
         consistent, reason = rule_judge(r, s.answer, s.question)
         if not consistent or s.held:
             s.answer_warning = reason if not consistent else "실행 결과에 없는 숫자가 있다"
@@ -315,7 +343,7 @@ class SqlAgentService:
                     legacy_result = True
                     break
                 results.append({**{k: r[k] for k in ("id", "sql", "columns", "rows", "truncated")},
-                                "privacy_filtered": protect(r["sql"]).applied, **r.get("metadata", {}),
+                                "privacy_filtered": privacy_filtered(r), **r.get("metadata", {}),
                                 "intent_check": check_intent(s.question, r["sql"], answers_from_events(s.events))})
             except Exception:
                 legacy_result = True
