@@ -80,6 +80,14 @@ def _mandatory(node):
     return [node] if node is not None and not isinstance(node, (exp.Or, exp.Not)) else []
 
 
+def _zero_default(node):
+    """COALESCE(SUM(...), 0)은 SUM(...)과 같은 매출 정의다(G5d nod-005). 다른 기본값은 그대로 둔다."""
+    if (isinstance(node, exp.Coalesce) and len(node.expressions) == 1
+            and _literal(node.expressions[0]) in ("0", "0.0")):
+        return node.this
+    return node
+
+
 def _literal(node):
     if isinstance(node, exp.Literal):
         return str(node.this)
@@ -171,7 +179,7 @@ def _revenue_order(select, predicates, sources):
                        any(isinstance(col, exp.Column) and col.table.lower() == order_alias
                            and col.name.lower() == "status" and _literal(value) == "completed"
                            for col, value in ((p.this, p.expression), (p.expression, p.this))) for p in predicates)
-        projections = [p.this if isinstance(p, exp.Alias) else p for p in select.expressions]
+        projections = [_zero_default(p.this if isinstance(p, exp.Alias) else p) for p in select.expressions]
         amount = any(isinstance(agg, exp.Sum) and isinstance(agg.this, exp.Column)
                      and agg.this.table.lower() == payment_alias and agg.this.name.lower() == "amount"
                      for agg in projections)

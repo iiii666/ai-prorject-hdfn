@@ -7,7 +7,7 @@ from ..db import SqlError
 from ..harness.policy import mask_small_groups
 from ..harness.session import preview
 from ..sqlguard import ALLOWED_VIEWS, check
-from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION, without_threshold
+from ..privacy import SENSITIVE, protect, metric_families, PRIVACY_POLICY_VERSION, without_threshold, source_rows_check
 from ..intent import check_intent
 from ..store import PrivacyLimit
 
@@ -241,7 +241,10 @@ class SqlTools:
                     "privacy_cached_at": lease.get("created_at") if lease and lease["cached"] else None}
         if protected.applied and not rows:
             metadata["privacy_masked"] = self._privacy_masked(protected.sql)
-        rid = self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
+        elif len(rows) == 1 and not protected.applied and self._source_empty(protected.sql):
+            # GROUP BY 없는 집계가 대상 행 없이 0·NULL 1행을 돌려준 경우. "0원"이 아니라 데이터 없음이다.
+            rows, metadata["source_empty"] = [], True
+        rid =self.store.save_result(self.sid, protected.sql, r["columns"], rows, r["truncated"], metadata=metadata)
         self.store.audit(self.sid, protected.sql, approved=True, edited=self.edited, row_count=len(rows), ms=r.get("ms"))
         self.last_result_id = rid
         self.results.append(rid)
@@ -249,6 +252,8 @@ class SqlTools:
         out["intent_check"] = intent
         if intent["status"] == "review":
             out["note"] += " 질문의 기간·점포·채널 조건이 적용됐는지 확인하지 못했다. 이 결과를 질문의 최종 답으로 단정하지 않는다."
+        if metadata.get("source_empty"):
+            out["note"] += " 집계할 대상 행이 없다. 0이 아니라 조건에 맞는 데이터가 없다고 답한다."
         if protected.applied:
             out["privacy_filtered"] = True
             hidden = metadata.get("privacy_masked")
@@ -265,6 +270,16 @@ class SqlTools:
             out["masked_groups"] = masked
             out["note"] += f" 고객 수 5 미만 그룹 {masked}개는 값을 가렸다(<5)."
         return out
+
+    def _source_empty(self, sql):
+        """GROUP BY 없는 집계의 대상 행이 하나도 없으면 True. 확인하지 못하면 False(결과를 그대로 둔다)."""
+        check_sql = source_rows_check(sql)
+        if check_sql is None:
+            return False
+        try:
+            return not self.db.run_readonly(check_sql, limit=1, timeout_ms=5000)["rows"]
+        except Exception:
+            return False
 
     def _privacy_masked(self, sql):
         """0행 결과가 고객 보호 기준으로 가려진 것인지(True), 원본부터 비었는지(False), 모르는지(None).

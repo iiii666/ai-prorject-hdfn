@@ -125,6 +125,11 @@ def verify_answer(s, store):
                 s.answer_warning = "고객 보호 기준이 적용되어 원본 데이터가 없는지 확인할 수 없습니다."
                 s.answer = "조건에 맞는 데이터가 없거나 공개할 수 있는 고객 수에 미달했습니다."
             return
+        if not r["rows"]:
+            # G5d nod-002: 0행인데 모델이 기간·조건을 풀어 쓴 답은 게이트에 걸려 대체 문구가 됐다. 0행은 데이터 없음이다.
+            s.held = []
+            s.answer = "조건에 맞는 데이터가 없습니다."
+            return
         seen = numbers_in(json.dumps({"rows": r["rows"], "row_count": len(r["rows"])}, ensure_ascii=False))
         s.held = output_gate(s.answer, seen, s.question, row_count=len(r["rows"]))
         consistent, reason = rule_judge(r, s.answer, s.question)

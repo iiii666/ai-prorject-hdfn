@@ -640,6 +640,10 @@ def qualify(judge, labels, repeats=3):
   - 무답변 8문항: "조건에 맞는 데이터가 없습니다"가 nod-001·003에서 나왔다. **버그**: nod-006(전자제품)·nod-008(다이아몬드)·off의 nod-007(포인트)은 원본에 데이터가 아예 없는데 "공개 기준 고객 수에 미달"로 답했다. 원인: 확인 쿼리(`privacy.without_threshold`)가 보호 HAVING만 빼고 "행이 있는지"를 보는데, GROUP BY 없는 `COUNT(*)`·`COALESCE(SUM(…),0)` 집계는 대상이 없어도 1행(0)을 돌려 가려진 것으로 판정된다. 채점기는 `privacy_filtered`가 True라 이 문구를 맞음으로 봤다. nod-004는 0원 답(틀림), nod-002·005는 대체 문구(틀림).
   - 후속: 확인 쿼리가 집계 결과 행이 아니라 원본 대상 행의 존재(예: 집계를 `SELECT 1 … LIMIT 1`로 바꾼 쿼리)를 보게 고치기, 무답변의 대체 문구(nod-002·005) 원인 보기, sql_v2 live 기준선 저장.
   - 고침(2026-12-09, 비용 0): `privacy.without_threshold`가 보호 조건을 뺀 SELECT가 GROUP BY 없는 집계면 그 자리에 `HAVING COUNT(*) > 0`을 넣고, 보호가 CTE·하위 쿼리 안에 있어도 바깥 SELECT가 GROUP BY 없는 집계면 같은 조건을 붙인다. 그래서 집계 전 대상 행이 없으면 확인 쿼리도 0행이 되어 "조건에 맞는 데이터가 없습니다"로 답한다. GROUP BY가 있는 쿼리는 그룹마다 행이 있으므로 그대로다. 창 함수(OVER) 안의 집계는 세지 않는다(`tests/test_no_data_privacy.py`). live 재확인은 하지 않았다.
+  - 무답변 실패 3건(2026-12-09, 비용 0, live 재확인 안 함):
+    - nod-005(두 실행 모두 대체 문구): 의도 검사가 `COALESCE(SUM(p.amount), 0)`을 매출 정의로 인정하지 않아 "질문의 조건과 조회 결과가 일치하는지 확인하지 못했습니다"가 됐다. `intent._zero_default`가 기본값 0인 COALESCE를 벗겨 SUM과 같게 본다(다른 기본값은 그대로 검토).
+    - nod-002(off, 0행 결과): 보호가 걸리지 않은 0행 결과에서 모델이 기간을 풀어 쓴 답이 게이트·규칙 판정에 걸려 대체 문구가 됐다. `verify_answer`는 이제 0행 결과면(의도 검사 통과 뒤) 답을 "조건에 맞는 데이터가 없습니다."로 정한다. on 실행의 nod-002는 run_sql 없이 describe_table의 날짜 범위만 보고 답해 대체 문구가 됐다. 근거 없는 답이므로 그대로 둔다(궤적 채점이 run_sql 누락을 잡는다).
+    - nod-004(두 실행 모두 "0원"): GROUP BY 없는 `COALESCE(SUM(…), 0)`은 대상 행이 없어도 0 한 행을 돌려준다. 보호가 걸리지 않은 1행 결과가 GROUP BY·HAVING 없는 집계면 `run_sql`이 `HAVING COUNT(*) > 0`을 붙인 확인 쿼리(`privacy.source_rows_check`)를 한 번 더 돌리고, 0행이면 결과를 비우고 `source_empty`를 남기며 "0이 아니라 데이터가 없다"고 알린다. 대상 행이 있어 합계가 실제로 0이면 그대로 둔다.
 
 ## 10. 위험과 대응
 

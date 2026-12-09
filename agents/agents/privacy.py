@@ -256,6 +256,20 @@ def without_threshold(sql):
 _HAS_ROWS = exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(0))
 
 
+def source_rows_check(sql):
+    """바깥 SELECT가 GROUP BY·HAVING 없는 집계면, 집계 대상 행이 있을 때만 1행을 내는 확인 SQL.
+    그런 집계는 대상이 없어도 1행(0·NULL)을 돌려주므로 "0원"과 "데이터 없음"을 구분하는 데 쓴다(G5d nod-004).
+    해당하지 않으면 None."""
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except Exception:
+        return None
+    if not isinstance(tree, exp.Select) or tree.args.get("having") or not _ungrouped_aggregate(tree):
+        return None
+    tree.set("having", exp.Having(this=_HAS_ROWS.copy()))
+    return tree.sql(dialect="postgres", comments=False)
+
+
 def _ungrouped_aggregate(select):
     """GROUP BY 없이 집계 함수를 결과로 내는 SELECT(대상 행이 없어도 1행을 돌려준다)."""
     if not isinstance(select, exp.Select) or select.args.get("group"):
