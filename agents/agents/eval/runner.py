@@ -157,8 +157,13 @@ def make_config(overrides: dict | None = None, judge_model: str | None = None) -
     return cfg
 
 
+# 점수에 영향이 없는 기록용 필드. 작성자·검토 일자나 정답 스냅샷을 고쳐도 기준선이 끊기지 않게 키에서 뺀다.
+KEY_IGNORED_FIELDS = ("provenance", "gold_snapshot")
+
+
 def selection_key(tasks: list[dict], mode: str, cfg: dict) -> str:
-    data = {"tasks": sorted(tasks, key=lambda t: t["id"]), "mode": mode,
+    keyed = [{k: v for k, v in t.items() if k not in KEY_IGNORED_FIELDS} for t in tasks]
+    data = {"tasks": sorted(keyed, key=lambda t: t["id"]), "mode": mode,
             "grading_version": cfg["grading_version"],
             "judge_model": cfg["judge_model"] if mode == "live" else "rule-judge",
             "judge_instructions_hash": cfg["judge_instructions_hash"],

@@ -196,6 +196,24 @@ def test_mcnemar_and_regression_rules():
     assert demo["failed"] == [] and demo["notes"]
 
 
+def test_selection_key_ignores_record_only_fields_but_not_task_content():
+    """작성자·검토 정보와 정답 스냅샷은 기록용이라 고쳐도 키가 같다. 질문·정답 SQL·분할은 바뀌면 키도 바뀐다."""
+    import copy
+    from agents.eval.runner import selection_key
+    tasks = load_taskset("sql_v2")
+    cfg = make_config()
+    base = selection_key(tasks, "demo", cfg)
+    edited = copy.deepcopy(tasks)
+    for t in edited:
+        t["provenance"] = {"source": "manual", "written_by": "someone", "reviewed_by": "anyone", "reviewed_at": "2030-01-01"}
+        t["gold_snapshot"] = {"rows": 0, "hash": "changed"}
+    assert selection_key(edited, "demo", cfg) == base
+    for field, value in (("question", "다른 질문"), ("gold_sql", "SELECT 1"), ("split", "other")):
+        changed = copy.deepcopy(tasks)
+        changed[0][field] = value
+        assert selection_key(changed, "demo", cfg) != base, field
+
+
 def test_selection_key_separates_metadata_setting():
     from agents.eval.runner import selection_key
     tasks = load_taskset("sql_v1")
