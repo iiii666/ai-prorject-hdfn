@@ -6,6 +6,9 @@ export type LabHealth = {
   database: "ok" | "error" | "unconfigured";
   model: string;
   lower_model: string;
+  judge_model?: string;
+  judge_effort?: string;
+  allowed_models?: string[];
   openai_key: boolean;
   modes: ("demo" | "live")[];
   cost_limit_usd: number;
@@ -191,11 +194,14 @@ export type Estimate = {
   model: string;
   cost_usd: number;
   note: string;
+  price_assumed?: boolean;
 };
 export type EvalConfig = {
   instructions: string;
   model: string;
   effort: string;
+  judge_model?: string;
+  judge_effort?: string;
   max_turns: number;
   selection_key?: string;
   dataset?: string;

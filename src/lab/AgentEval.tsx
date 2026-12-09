@@ -659,10 +659,13 @@ export default function AgentEval() {
     mode: "demo",
     model: "",
     effort: "low",
+    judge_model: "",
+    judge_effort: "",
     max_turns: 10,
     instructions: "",
   });
   const [estimate, setEstimate] = useState<Estimate | null>(null);
+  const [preview, setPreview] = useState<Estimate | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -701,6 +704,29 @@ export default function AgentEval() {
     return () => clearTimeout(t);
   }, [run, refresh]);
 
+  // 선택한 모델·태스크셋에 따른 예상 비용을 실행 전에 미리 보여 준다(단가표 기준, 실제 호출 없음).
+  useEffect(() => {
+    if (health?.database !== "ok" || form.mode !== "live") {
+      setPreview(null);
+      return;
+    }
+    let off = false;
+    const overrides: RunRequest["config_overrides"] = {
+      effort: form.effort,
+      max_turns: form.max_turns,
+      ...(form.model ? { model: form.model } : {}),
+      ...(form.judge_model ? { judge_model: form.judge_model } : {}),
+      ...(form.judge_effort ? { judge_effort: form.judge_effort } : {}),
+    };
+    evalApi
+      .estimate({ taskset: form.taskset, mode: "live", config_overrides: overrides })
+      .then((r) => !off && setPreview(r.estimate))
+      .catch(() => !off && setPreview(null));
+    return () => {
+      off = true;
+    };
+  }, [health, form.taskset, form.mode, form.model, form.effort, form.max_turns, form.judge_model, form.judge_effort]);
+
   if (down && !health) return <ServiceDown error={down} onRetry={retry} />;
   if (!health)
     return (
@@ -717,6 +743,8 @@ export default function AgentEval() {
       effort: form.effort,
       max_turns: form.max_turns,
       ...(form.mode === "live" && form.model ? { model: form.model } : {}),
+      ...(form.mode === "live" && form.judge_model ? { judge_model: form.judge_model } : {}),
+      ...(form.mode === "live" && form.judge_effort ? { judge_effort: form.judge_effort } : {}),
       ...(form.instructions.trim() ? { instructions: form.instructions.trim() } : {}),
     },
   });
@@ -745,7 +773,7 @@ export default function AgentEval() {
         <div className="lab-card-head">
           <h3>평가 실행</h3>
           <span className={`lab-badge ${form.mode === "live" ? "live" : "demo"}`}>
-            {form.mode === "live" ? `실제 AI · ${form.model || health.model}` : "샘플 시연 · 규칙 기반"}
+            {form.mode === "live" ? `실제 AI · 풀이 ${form.model || health.model} · 판정 ${form.judge_model || health.judge_model || health.lower_model}` : "샘플 시연 · 규칙 기반"}
           </span>
         </div>
         <p className="lab-note">평가는 고정 합성 샘플 데이터로 실행됩니다. 운영 데이터의 정확도를 측정하는 결과는 아닙니다.</p>
@@ -770,18 +798,54 @@ export default function AgentEval() {
             </select>
           </label>
           <label>
-            모델
-            <input
+            풀이 모델
+            <select
               aria-label="모델"
-              placeholder={health.model}
               value={form.model}
               disabled={form.mode !== "live"}
               onChange={(e) => set("model", e.target.value)}
-            />
+            >
+              <option value="">기본 ({health.model})</option>
+              {(health.allowed_models ?? []).map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </label>
           <label>
-            effort
+            풀이 effort
             <select aria-label="effort" value={form.effort} onChange={(e) => set("effort", e.target.value)}>
+              {["minimal", "low", "medium", "high"].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            판정 모델
+            <select
+              aria-label="판정 모델"
+              value={form.judge_model}
+              disabled={form.mode !== "live"}
+              onChange={(e) => set("judge_model", e.target.value)}
+            >
+              <option value="">기본 ({health.judge_model ?? health.lower_model})</option>
+              {(health.allowed_models ?? []).map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            판정 effort
+            <select
+              aria-label="판정 effort"
+              value={form.judge_effort}
+              disabled={form.mode !== "live"}
+              onChange={(e) => set("judge_effort", e.target.value)}
+            >
+              <option value="">기본 ({health.judge_effort ?? "high"})</option>
               {["minimal", "low", "medium", "high"].map((x) => (
                 <option key={x}>{x}</option>
               ))}
@@ -815,6 +879,12 @@ export default function AgentEval() {
               .map(([k, v]) => `${k} ${v}`)
               .join(" · ")}{" "}
             · 승인 게이트는 평가 중 sqlguard 통과 읽기 쿼리만 자동 승인합니다.
+          </p>
+        )}
+        {preview && (
+          <p className="lab-note" aria-label="선택 모델 예상 비용">
+            선택한 모델 기준 예상 비용 <strong>{usd(preview.cost_usd)}</strong> · 풀이 {preview.model} · 문항 {preview.tasks}개
+            {preview.price_assumed ? " · 단가표에 없는 모델이라 가장 비싼 단가로 가정" : " · OpenAI 공식 단가표(1M 토큰당) 기준"}
           </p>
         )}
         <div className="lab-actions">

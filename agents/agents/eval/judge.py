@@ -131,8 +131,11 @@ def call_judge(judge, result, answer, question="", gold=None, **extra):
     return judge(result, answer, question, **kw)
 
 
-def llm_judge(client, model, budget=None, prices=None):
-    budget = budget or UsageBudget(SETTINGS.eval_cost_limit_usd, prices or SETTINGS.prices)
+JUDGE_EFFORT = "high"   # 판정 추론 강도의 기본값. 평가 실행 때 화면에서 바꿀 수 있고, 바꾸면 자격 키가 달라진다.
+
+
+def llm_judge(client, model, budget=None, prices=None, effort=None):
+    budget = budget or UsageBudget(None, prices or SETTINGS.prices)
     def judge(result, answer, question="", gold=None, facts=None, sql=None):
         gold = safe_gold(gold)
         kw = dict(model=model, instructions=JUDGE_INSTRUCTIONS, store=False, text_format=AnswerVerdict,
@@ -141,7 +144,8 @@ def llm_judge(client, model, budget=None, prices=None):
                          f"<핵심 사실>\n{_facts_text(facts)}\n</핵심 사실>\n"
                          f"<실행 SQL>\n{sql or '(없음)'}\n</실행 SQL>\n"
                          f"<결과>\n{_table(result)}\n</결과>\n<답>\n{answer}\n</답>"}])
-        kw["max_output_tokens"] = budget.output_limit(model, kw, 1024)
+        kw["reasoning"] = {"effort": effort or JUDGE_EFFORT}
+        kw["max_output_tokens"] = budget.output_limit(model, kw, 4096)   # 추론 토큰이 출력 한도를 쓴다
         kw["timeout"] = 30
         r = client.responses.parse(**kw)
         if not getattr(r, "usage", None):

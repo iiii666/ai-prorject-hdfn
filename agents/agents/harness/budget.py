@@ -11,11 +11,15 @@ class BudgetExceeded(Exception):
 
 class UsageBudget:
     def __init__(self, limit, prices, used=0.0):
-        if not math.isfinite(limit) or limit <= 0:
+        """limit이 None이면 한도 없이 사용량만 집계한다(평가 실행)."""
+        if limit is not None and (not math.isfinite(limit) or limit <= 0):
             raise ValueError("비용 한도는 0보다 커야 한다")
-        self.limit, self.prices, self.used = float(limit), prices, float(used)
+        self.limit = None if limit is None else float(limit)
+        self.prices, self.used = prices, float(used)
 
     def output_limit(self, model, request, maximum):
+        if self.limit is None:
+            return maximum
         p_in, p_out = price(model, self.prices)
         # UTF-8 bytes conservatively bound token count for normal BPE input.
         # Include protocol overhead; actual provider accounting can still differ.
