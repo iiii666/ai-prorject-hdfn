@@ -279,7 +279,7 @@ CASE WHEN g % 6 = 0 THEN 1 WHEN g % 6 IN (1,2) THEN 2 ELSE 3 END AS store_id
 | 보강 | 내용 | 목적 |
 |---|---|---|
 | 조인 키 | `orders.campaign_target_id`와 `app_sessions.order_id`를 캠페인·점포마다 다른 비율로 채운다(2026-12-08 보강: 캠페인 A 1/6·B 1/3·C 2/3, 점포 3/5·1/5·4/15). 이어진 행은 고객·날짜가 같다 | 전환율·귀속 매출 문항(P7, R17) |
-| 값 다양화 | 결제 수단 3종, 부서 3개 이상, 캠페인 채널·기간이 다른 행 | 그룹별 비교(P7) |
+| 값 다양화 | 결제 수단 3종, 부서 3개 이상, 캠페인 채널·기간이 다른 행. 범주 이름은 원격 시드(`server/fixtures/db.mjs`)와 같게 쓴다(2026-12-09: 신용카드·간편결제·현대백화점 상품권, CRM 캠페인·디지털 마케팅·점포 프로모션). 원격 상품군 "뷰티"는 넣지 않았다(상품을 더하면 주문 분포와 정답 수치가 바뀐다) | 그룹별 비교(P7) |
 | 그룹 분포 | 등급별 고객 수, 점포별 앱 세션 분포를 치우치게 바꾼다 | agg-002, agg-008 변별력 |
 | 구매 0원 고객 | 주문이 없는 고객을 일부 둔다 | LTV 정의 함정(P8) |
 | 마트 정의 CTE | `dw_fact_orders`, `mart_sales_daily`, `mart_customer_ltv`를 샘플 뷰 위에 CTE로 정의한다. **검사기 전용**이다 | 정의 대조 검사(P8) |
@@ -700,6 +700,12 @@ def qualify(judge, labels, repeats=3):
   - 기준선: `POST /lab/eval/runs/b3d3287e…/baseline`으로 로컬 DB에 지정하고, 같은 내용을 `agents/agents/eval/baselines/sql_v2.live.88b484b488ed.json`(`regress.save_baseline`, 80행)으로 저장했다. CLI·다음 서버의 회귀 비교는 이 파일·키를 쓴다.
   - **주의(점수 해석)**: 오늘 고친 무답변 처리·이름형 되묻기·비교 대상 되묻기·동점 1위는 dev뿐 아니라 test split의 실패 사례(nod-005, rank-tie-001·002)도 보고 고쳤다. 그래서 이번 test 점수 56/58은 낙관적일 수 있다(보류 문항 원칙: 보류 셋을 보고 고치면 보류 셋 점수가 일반화 성능을 과대평가한다).
   - **규칙(앞으로)**: 에이전트·채점기 수정은 dev split 실패만 보고 한다. test split은 확인용으로만 돌리고, test 실패 사례를 보고 지시문·코드를 고치지 않는다. test에서만 보이는 실패는 기록만 하고, dev에 같은 유형의 문항을 추가할지 사용자와 정한다.
+- 2026-12-09 (기준선 실행 뒤 병합) 평가 샘플 범주 값을 원격과 맞춤(사용자 결정: 1:1 이름만 원격 값으로, 비용 0, live 실행 없음).
+  - 이유: 원격 스키마 점검이 결제수단·부서 이름 차이를 경고했다. 에이전트는 "없는 이름은 실제 값으로 되묻고, 정해진 값 목록에 없는 값은 데이터 없음"으로 행동하므로, 평가에서 '카드'·'마케팅' 같은 샘플 전용 이름을 배우면 실제 서비스(원격 `lab.v_*`)의 값 검색·되묻기·데이터 없음 판단과 어긋난다.
+  - 바꾼 값(`eval/sample.py` FIXTURE, 분포·수치는 그대로): 결제수단 카드→신용카드, 상품권→현대백화점 상품권(간편결제 그대로). 부서 마케팅→CRM 캠페인, 영업→디지털 마케팅, 운영→점포 프로모션(가나다순이 그대로라 ORDER BY department 결과 순서도 같다). 결제수단 순서는 간편결제·신용카드·현대백화점 상품권으로 바뀌지만 그 문항은 모두 `set`·동점 허용 비교라 정답은 같다. 상품군 "뷰티"는 원격에만 두고 `schema_check.EXPECTED_VALUES`의 `remote_only`로 표시해 경고 대신 info로 알린다.
+  - 함께 바꾼 것: sql_v2 agg-negation-004 질문·정답 SQL("마케팅 부문이 아닌"→"CRM 캠페인 부문이 아닌"), 후보 파일(`golden/candidates/candidates.jsonl`)의 질문·정답 SQL·미리보기 행(같은 이름 변경, 74곳), 판정자 라벨 2줄(agg-single-004·005 변조 오답)의 결과 행과 답 문장, `schema_check.EXPECTED_VALUES`. 테스트: EXPECTED_VALUES의 샘플 값이 FIXTURE에 실제로 있는지, `remote_only` 값은 경고가 아니라 info인지. 무답변 nod-007의 '포인트'는 샘플·원격 모두 없어 그대로다. sql_v1(값을 문자열로 쓰지 않음)·manual_v2·의도 검사(`intent.py`)·로컬 시드(`server/seed.mjs`, 이미 원격 이름)는 바꿀 것이 없었다. 채점·게이트 단위 테스트의 '마케팅'은 샘플과 무관한 임의 문자열이라 두었다.
+  - 영향: `SAMPLE_VERSION`이 `synthetic-c7704518aa9a` → `synthetic-d4a247fed303`. 기존 sql_v2 기준선(`baselines/sql_v2.demo.a4f7c5105d31.json`, dataset `synthetic-c7704518aa9a`)과 이 변경 전 샘플로 만든 기준선(같은 날 진행 중이던 전체 기준선 포함)은 비교 대상에서 빠지므로 **병합 뒤 기준선을 다시 만들어야 한다**. 판정자 자격 키에도 샘플 버전·라벨 해시가 들어 있어 다음 실행에서 자격을 새로 검사한다(비용 약 $0.3). live 실행은 하지 않았다.
+  - 남은 일: sql_v2 문항의 `gold_snapshot`(행 수·해시)과 `provenance.sample_version`은 실행 때 쓰이지 않는 기록용이라 이번에 다시 계산하지 않았다(행 수는 그대로, 해시만 달라진다). 로컬 PG가 있을 때 `python -m agents.eval.golden recheck <후보 파일>`·`check --taskset sql_v2`로 갱신·확인한다.
 
 ## 10. 위험과 대응
 

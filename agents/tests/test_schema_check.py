@@ -102,3 +102,21 @@ def test_pg_fixture_skips_remote_hosts(monkeypatch):
     assert conftest._has_db() and conftest._db_host() not in conftest.LOCAL_HOSTS
     monkeypatch.setenv("DATABASE_URL", "postgresql://postgres@127.0.0.1:55499/postgres")
     assert conftest._db_host() in conftest.LOCAL_HOSTS
+
+
+def test_known_remote_only_values_are_info_not_warnings():
+    values = {k: set(v["sample"]) for k, v in S.EXPECTED_VALUES.items()}
+    values[("v_products", "category")] |= {"뷰티", "가전"}
+    report = S.check(FakeConn(values=values))
+    assert report["info"]["v_products.category.remote_only"] == ["뷰티"]
+    assert [w for w in report["warnings"] if "category" in w] == [
+        "lab.v_products.category: 평가 샘플에 없는 원격 값: 가전"]
+
+
+def test_expected_sample_values_are_the_sample_fixture_values():
+    from agents.eval.sample import FIXTURE
+    for (view, col), want in S.EXPECTED_VALUES.items():
+        for value in want["sample"]:
+            assert f"'{value}'" in FIXTURE, (view, col, value)
+        for value in want.get("remote_only", ()):
+            assert f"'{value}'" not in FIXTURE, (view, col, value)
