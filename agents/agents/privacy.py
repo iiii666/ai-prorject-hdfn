@@ -241,5 +241,24 @@ def without_threshold(sql):
             continue
         changed = True
         select = having.parent
+        if _ungrouped_aggregate(select):
+            keep.append(_HAS_ROWS.copy())
         select.set("having", exp.Having(this=exp.and_(*keep)) if keep else None)
-    return tree.sql(dialect="postgres", comments=False) if changed else None
+    if not changed:
+        return None
+    # GROUP BY 없는 집계(COUNT(*)·COALESCE(SUM(…), 0))는 대상 행이 없어도 1행(0)을 돌려준다. 그대로 두면
+    # 원본이 빈 질문을 "가려짐"으로 본다(G5d nod-006·008). 집계 전 대상 행이 있을 때만 행이 나오게 한다.
+    if isinstance(tree, exp.Select) and _ungrouped_aggregate(tree) and not tree.args.get("having"):
+        tree.set("having", exp.Having(this=_HAS_ROWS.copy()))
+    return tree.sql(dialect="postgres", comments=False)
+
+
+_HAS_ROWS = exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(0))
+
+
+def _ungrouped_aggregate(select):
+    """GROUP BY 없이 집계 함수를 결과로 내는 SELECT(대상 행이 없어도 1행을 돌려준다)."""
+    if not isinstance(select, exp.Select) or select.args.get("group"):
+        return False
+    return any(agg.find_ancestor(exp.Select) is select and not agg.find_ancestor(exp.Window)
+               for projection in select.expressions for agg in projection.find_all(exp.AggFunc))

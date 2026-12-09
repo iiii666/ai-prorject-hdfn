@@ -59,6 +59,25 @@ def test_without_threshold_removes_only_the_privacy_conjunct():
     assert without_threshold("SELECT 1") is None
 
 
+def test_without_threshold_keeps_ungrouped_aggregates_empty_when_source_is_empty():
+    # G5d nod-006·008: GROUP BY 없는 집계는 대상이 없어도 1행(0)을 돌려줘 "가려짐"으로 잘못 봤다
+    qty = ("SELECT COALESCE(SUM(oi.quantity), 0) AS q FROM lab.v_orders AS o "
+           "JOIN lab.v_order_items AS oi ON oi.order_id = o.id "
+           "JOIN lab.v_products AS p ON p.id = oi.product_id WHERE p.category = '전자제품'")
+    check = without_threshold(protect(qty).sql)
+    assert "COUNT(DISTINCT" not in check and check.endswith("HAVING COUNT(*) > 0")
+    own = ("SELECT COUNT(*) AS n FROM lab.v_customers WHERE grade = '다이아몬드' "
+           "HAVING COUNT(DISTINCT v_customers.id) >= 5")
+    assert without_threshold(own).endswith("HAVING COUNT(*) > 0")
+    # 보호가 CTE 안에 있고 바깥이 GROUP BY 없는 집계여도 같다
+    cte = ("WITH t AS (SELECT o.store_id, SUM(p.amount) AS a FROM lab.v_orders o "
+           "JOIN lab.v_payments p ON p.order_id = o.id GROUP BY o.store_id) SELECT COALESCE(SUM(a), 0) FROM t")
+    check = without_threshold(protect(cte).sql)
+    assert "COUNT(DISTINCT" not in check and check.endswith("FROM t HAVING COUNT(*) > 0")
+    # GROUP BY가 있으면 그룹마다 행이 있으므로 조건을 더하지 않는다
+    assert "COUNT(*)" not in without_threshold(protect(SQL).sql)
+
+
 def test_really_empty_result_says_no_data_without_privacy_sentence():
     s, r, out = run(FakeDb(result=EMPTY))
     assert r["metadata"]["privacy_masked"] is False
