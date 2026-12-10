@@ -140,8 +140,9 @@ def test_type_specific_checks():
 def test_gold_sql_must_pass_intent_check():
     rel = ("SELECT o.store_id, COUNT(*) AS orders FROM lab.v_orders o "
            "WHERE o.ordered_at >= '2025-11-01' AND o.ordered_at < '2025-12-01' GROUP BY o.store_id")
+    # 연도 없이 월만 거는 조건은 기간을 확인할 수 없다(LEFT(…, 7) = '2025-11'은 이제 읽는다)
     left = ("SELECT o.store_id, COUNT(*) AS orders FROM lab.v_orders o "
-            "WHERE LEFT(o.ordered_at, 7) = '2025-11' GROUP BY o.store_id")
+            "WHERE EXTRACT(MONTH FROM o.ordered_at::date) = 11 GROUP BY o.store_id")
     db = StubDb({rel: OK, left: OK})
     assert "intent_review" in codes(task(question="지난달 점포별 값을 알려줘", gold_sql=rel), db)
     assert "intent_review" in codes(task(question="2025년 11월 점포별 값을 알려줘", gold_sql=left), db)

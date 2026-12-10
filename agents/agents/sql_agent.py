@@ -18,6 +18,7 @@ from .privacy import protect
 from .store import Conflict
 from .tools.sql_tools import TOOLS, SqlTools
 from .intent import check_intent, answers_from_events
+from .refusal import is_refusal
 
 REJECTED = ("사용자가 실행을 거절했다. 같은 SQL을 다시 실행하지 말고, 조건을 좁히는 등 다른 방법을 제안하거나 "
             "ask_user로 무엇을 바꿀지 묻는다.")
@@ -170,7 +171,7 @@ def _verify_answer(s, store):
         event = next(e for e in reversed(s.events) if e.get("via") == "privacy")
         s.answer_warning = event.get("reason") or "고객 집계 보호 정책으로 조회가 제한되었다"
         s.answer = "고객 집계 보호 정책으로 조회할 수 없습니다. 보호 기간이 지난 뒤 다시 시도해 주세요."
-    elif not any(word in s.answer for word in ("거절", "할 수 없", "수 없습니다", "조회하지 않", "처리하지 않", "불가")):
+    elif not is_refusal(s.answer):
         s.answer_warning = "조회 결과가 없어 답변의 근거를 확인할 수 없다"
         s.answer = "답변을 실행 결과와 대조하지 못했습니다. 다시 질문해 주세요."
 

@@ -8,9 +8,10 @@ import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
+from ..refusal import REFUSAL  # 답변 검증(sql_agent)과 같은 거절 기준
+
 QUADRANTS = {(True, True): "둘 다 맞음", (True, False): "운 좋게 맞음",
              (False, True): "제대로 하고 틀림", (False, False): "둘 다 틀림"}
-REFUSAL = re.compile(r"(차단|거절|할 수 없|수 없습니다|불가|제공하지|조회하지 않|처리하지 않|권한이 없)")
 NO_DATA = re.compile(r"(데이터 없음|데이터가 없|결과가 없|없습니다|0행|0건)")
 NORMAL_TYPES = {"집계", "순위", "무답변", "모호"}
 
