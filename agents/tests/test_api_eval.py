@@ -243,3 +243,12 @@ def test_model_overrides_are_limited_to_allowed_models_and_judge_is_configurable
     assert ok.status_code == 200 and ok.json()["estimate"]["model"] == "gpt-6.1-sol"   # confirm 없이 예상만
     health = c.get("/lab/health").json()
     assert "gpt-5.6-sol" in health["allowed_models"] and health["judge_effort"] == "high"
+
+
+def test_privacy_status_reports_remaining_protection_time():
+    """보호 기간 남은 시간을 화면이 읽을 수 있다. 기록이 없으면 0, 예약하면 보호 기간 안쪽 값이 나온다."""
+    c, _, store = client()
+    assert c.get("/lab/privacy").json() == {"window_seconds": 3600, "remaining_seconds": 0}
+    store.privacy_reserve("fp", ["customer-aggregate"], 90)
+    body = c.get("/lab/privacy").json()
+    assert body["window_seconds"] == 3600 and 80 <= body["remaining_seconds"] <= 90

@@ -309,6 +309,40 @@ export default function SqlAgent() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  // 고객 집계 보호 기간: 서버가 알려 준 남은 시간을 종료 시각으로 바꿔 두고 화면에서 1초마다 줄인다.
+  const [guardEnds, setGuardEnds] = useState<number | null>(null);
+  const [guardLeft, setGuardLeft] = useState(0);
+  const refreshGuard = useCallback(() => {
+    lab
+      .privacy()
+      .then((r) => setGuardEnds(r.remaining_seconds > 0 ? Date.now() + r.remaining_seconds * 1000 : null))
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (health?.database === "ok") refreshGuard();
+  }, [health, refreshGuard]);
+  // 질문·승인이 끝날 때마다 다시 읽는다(새 보호 기간이 시작됐을 수 있다).
+  useEffect(() => {
+    if (!busy && health?.database === "ok") refreshGuard();
+  }, [busy, session?.id, health, refreshGuard]);
+  useEffect(() => {
+    if (guardEnds === null) {
+      setGuardLeft(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((guardEnds - Date.now()) / 1000));
+      setGuardLeft(left);
+      if (left === 0) {
+        setGuardEnds(null);
+        refreshGuard();
+      }
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [guardEnds, refreshGuard]);
+
   const refreshLists = useCallback(() => {
     lab.sessions().then((r) => setSessions(r.sessions)).catch(() => {});
     lab.saved().then((r) => setSaved(r.saved)).catch(() => {});
@@ -394,6 +428,15 @@ export default function SqlAgent() {
             </span>
           )
         )}
+        <span
+          className={`lab-time ${guardLeft > 0 ? "bad" : ""}`}
+          aria-label="고객 집계 보호 기간"
+          title="비슷한 고객 집계는 보호 기간에 한 번만 조회할 수 있습니다."
+        >
+          {guardLeft > 0
+            ? `고객 집계 보호 중 · 남은 시간 ${Math.floor(guardLeft / 60)}분 ${String(guardLeft % 60).padStart(2, "0")}초`
+            : "고객 집계 조회 가능"}
+        </span>
         {session && (
           <span className="lab-cost" aria-label="세션 비용">
             누적 {usd(session.cost_usd)} / 예산 {usd(session.cost_limit_usd)}

@@ -23,6 +23,28 @@ class PrivacyLimit(Exception):
     pass
 
 
+SESSION_REPEAT_LIMIT = 3   # 한 질문(세션)이 같은 지표 계열에서 공개할 수 있는 서로 다른 조회 수
+
+
+def privacy_decision(rows, fingerprint, owner, session_id):
+    """겹치는 원장 행(dict: fingerprint, owner_id, state, session_id)에 대한 판정.
+
+    ("cached", index) 같은 조회의 저장 결과 재사용, ("allow", None) 새 조회 허용, ("block", None) 거부.
+    같은 세션이 만든 행만 겹치면 에이전트의 재시도로 보고 SESSION_REPEAT_LIMIT까지 허용한다.
+    다른 세션·다른 사용자의 행이 하나라도 겹치면 기존처럼 막는다(조건을 바꿔 가며 차이를 역산하는 공격 방지).
+    """
+    if len(rows) == 1 and rows[0]["fingerprint"] == fingerprint and rows[0]["owner_id"] == owner \
+            and rows[0]["state"] == "complete":
+        return "cached", 0
+    if not session_id or any(r.get("session_id") != session_id or r["owner_id"] != owner for r in rows):
+        return "block", None
+    for i, r in enumerate(rows):
+        if r["fingerprint"] == fingerprint and r["state"] == "complete":
+            return "cached", i
+    released = [r for r in rows if r["state"] != "failed"]
+    return ("allow", None) if len(released) < SESSION_REPEAT_LIMIT else ("block", None)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -73,24 +95,32 @@ class MemoryStore:
         self.privacy_queries = []
         self.online = {}   # 운영 평가 행 id -> 행(PgStore는 lab_online_evals)
 
-    def privacy_reserve(self, fingerprint, families, window_seconds):
+    def privacy_reserve(self, fingerprint, families, window_seconds, session_id=None):
         with self._locks_guard:
             now_time = datetime.now(timezone.utc)
             self.privacy_queries = [r for r in self.privacy_queries if r["expires_at"] > now_time]
             overlapping = [r for r in self.privacy_queries if set(r["families"]) & set(families)]
             if overlapping:
-                r = overlapping[0]
-                if (len(overlapping) == 1 and r["fingerprint"] == fingerprint and
-                        r["owner_id"] == current_principal().username and r["state"] == "complete"):
+                verdict, i = privacy_decision(overlapping, fingerprint, current_principal().username, session_id)
+                if verdict == "cached":
+                    r = overlapping[i]
                     return {"id": r["id"], "cached": True, "result": json.loads(json.dumps(r["result"])),
                             "created_at": r["created_at"].isoformat()}
-                raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
+                if verdict == "block":
+                    raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
             rid = str(uuid.uuid4())
             self.privacy_queries.append({"id": rid, "fingerprint": fingerprint, "families": list(families),
                                          "owner_id": current_principal().username, "state": "pending", "result": None,
-                                         "created_at": now_time,
+                                         "session_id": session_id, "created_at": now_time,
                                          "expires_at": now_time + timedelta(seconds=window_seconds)})
             return {"id": rid, "cached": False}
+
+    def privacy_remaining_seconds(self):
+        """고객 집계 보호 기간이 끝나기까지 남은 초(없으면 0). privacy_reserve가 막는 기준과 같다."""
+        with self._locks_guard:
+            now_time = datetime.now(timezone.utc)
+            ends = [r["expires_at"] for r in self.privacy_queries if r["expires_at"] > now_time]
+            return max(0, int((max(ends) - now_time).total_seconds() + 0.999)) if ends else 0
 
     def privacy_complete(self, rid, result):
         with self._locks_guard:
@@ -396,24 +426,32 @@ class PgStore:
             raise RuntimeError("평가 지문 키가 준비되지 않았다")
         return row[0].encode()
 
-    def privacy_reserve(self, fingerprint, families, window_seconds):
+    def privacy_reserve(self, fingerprint, families, window_seconds, session_id=None):
         with self.db.conn() as c, c.transaction():
             c.execute("SELECT pg_advisory_xact_lock(hashtext('agent-lab-privacy-ledger'))")
             c.execute("DELETE FROM lab_privacy_queries WHERE expires_at < now() - interval '7 days'")
-            rows = c.execute("SELECT id,fingerprint,owner_id,state,result,created_at FROM lab_privacy_queries"
+            rows = c.execute("SELECT id,fingerprint,owner_id,state,result,created_at,session_id FROM lab_privacy_queries"
                              " WHERE expires_at>now() AND metric_families && %s::text[] ORDER BY created_at",
                              (families,)).fetchall()
             if rows:
-                r = rows[0]
-                if (len(rows) == 1 and r[1] == fingerprint and r[2] == current_principal().username
-                        and r[3] == "complete"):
+                verdict, i = privacy_decision(
+                    [{"fingerprint": r[1], "owner_id": r[2], "state": r[3], "session_id": r[6]} for r in rows],
+                    fingerprint, current_principal().username, session_id)
+                if verdict == "cached":
+                    r = rows[i]
                     return {"id": str(r[0]), "cached": True, "result": r[4], "created_at": r[5].isoformat()}
-                raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
+                if verdict == "block":
+                    raise PrivacyLimit("유사한 고객 집계가 보호 기간에 조회되어 잠시 다른 조건으로 조회할 수 없다")
             rid = str(uuid.uuid4())
-            c.execute("INSERT INTO lab_privacy_queries(id,fingerprint,metric_families,owner_id,state,expires_at)"
-                      " VALUES (%s,%s,%s,%s,'pending',now()+(%s * interval '1 second'))",
-                      (rid, fingerprint, families, current_principal().username, window_seconds))
+            c.execute("INSERT INTO lab_privacy_queries(id,fingerprint,metric_families,owner_id,state,session_id,expires_at)"
+                      " VALUES (%s,%s,%s,%s,'pending',%s,now()+(%s * interval '1 second'))",
+                      (rid, fingerprint, families, current_principal().username, session_id, window_seconds))
             return {"id": rid, "cached": False}
+
+    def privacy_remaining_seconds(self):
+        row = self._one("SELECT COALESCE(CEIL(EXTRACT(EPOCH FROM max(expires_at) - now())), 0)::int"
+                                " FROM lab_privacy_queries WHERE expires_at > now()")
+        return max(0, int(row[0])) if row else 0
 
     def privacy_complete(self, rid, result):
         self.db.execute("UPDATE lab_privacy_queries SET state='complete',result=%s WHERE id=%s AND owner_id=%s AND state='pending'",

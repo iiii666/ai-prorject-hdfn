@@ -108,8 +108,29 @@ def verify_answer(s, store):
         s.raw_answer = before
 
 
+BUDGET_STOPS = ("반복 예산", "토큰 예산", "시간 예산", "비용 예산")
+
+
+def _explain_budget_stop(s):
+    """예산을 다 쓰고 답 없이 멈췄을 때, 사용자에게 이유를 알려 주는 안내 답변을 만든다."""
+    blocks = [e for e in s.events if e.get("tool") == "sqlguard" and e.get("reason")]
+    if blocks:
+        last = blocks[-1]["reason"]
+        s.answer_warning = f"SQL이 {len(blocks)}번 차단되어 답을 만들지 못했다. 마지막 사유: {last}"
+        s.answer = ("여러 번 조회를 시도했지만 개인정보 보호 규칙 등으로 SQL이 차단되어 답을 만들지 못했습니다. "
+                    f"마지막 차단 사유: {last}. 질문을 더 단순하게 나누거나(예: 건수와 비율을 따로) "
+                    "집계 기준을 구체적으로 적어 다시 질문해 주세요.")
+    else:
+        s.answer_warning = f"{s.stop_reason}에 도달해 답을 만들지 못했다"
+        s.answer = (f"{s.stop_reason}을(를) 모두 사용해 답을 만들지 못했습니다. "
+                    "질문을 더 구체적으로 나누어 다시 질문해 주세요.")
+
+
 def _verify_answer(s, store):
     s.held = held_numbers(s)
+    if s.stop_reason in BUDGET_STOPS and not s.answer:
+        _explain_budget_stop(s)
+        return
     if s.stop_reason != "완료" or not s.answer:
         return
     from .eval.judge import rule_judge
