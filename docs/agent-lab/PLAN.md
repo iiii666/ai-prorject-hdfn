@@ -1,6 +1,6 @@
 # AI 에이전트 랩 구현 계획 (SQL 에이전트 · 에이전트 평가)
 
-> 작성: 2026-11-28 · 상태: **계획 (미구현)** · 작업 체크리스트: [TASKS.md](TASKS.md)
+> 작성: 2026-11-28 · 상태: **계획 (미구현)**
 >
 > 이 문서만 읽고 새 세션에서 구현을 시작할 수 있도록 작성했다. 결정 사항은 §9에 근거와 함께 모았다.
 
@@ -30,7 +30,7 @@
 | `day04/10. golden_dataset.ipynb` | 모델 역할 분리(작성·평가·판정 모델 분리), 무답변 문항은 사람이 작성, 스키마 고정 | 태스크셋 작성 규칙 |
 | `day10/17_streamlit_mcp_web_search.py` | 게이트에 걸리면 **대화를 멈추고 입력 배열을 보관한 뒤 승인 버튼으로 이어가기** | SQL 실행 승인 흐름 |
 | 모든 노트북 공통 | `keep(resp)`로 usage 수집, `PRICES` 단가표로 비용 산출, `.env`의 `OPENAI_DEFAULT_MODEL` / `OPENAI_LOWER_MODEL` | Trace, 비용 표시 |
-| `day14/kanban/` (PRD·TRD·TASKS·WORKFLOW) | spec-first 문서, Phase별 체크리스트, TDD(Red→Green→Refactor), 변경 이력 | 이 문서와 TASKS.md |
+| `day14/kanban/` (PRD·TRD·TASKS·WORKFLOW) | spec-first 문서, Phase별 체크리스트, TDD(Red→Green→Refactor), 변경 이력 | 이 문서 |
 
 **가져오지 않는 것**: LangChain, LangGraph, Agents SDK. 대조 실습(`day10/18`)의 결론대로 토큰·시간 예산, 컨텍스트 압축, 도구 단위 게이트가 필요하므로 **직접 만든 하네스**를 쓴다.
 
@@ -292,7 +292,7 @@ agents/
   tests/                 # pytest
 server/lab-proxy.mjs     # /api/lab → :3002
 src/lab/SqlAgent.tsx  src/lab/AgentEval.tsx  src/lab/TraceView.tsx  src/lab/lab-api.ts  src/lab/lab.css
-docs/agent-lab/PLAN.md  TASKS.md  (구현 후) RESULTS.md
+docs/agent-lab/PLAN.md  (구현 후) RESULTS.md
 ```
 
 ## 7. 기존 코드에 닿는 부분 (최소 변경)
