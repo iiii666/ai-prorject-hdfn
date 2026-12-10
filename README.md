@@ -26,7 +26,7 @@ npm run dev                     # Node API·Vite와 함께 에이전트 서비�
 cd agents && uv run pytest      # 에이전트 테스트
 ```
 
-에이전트 서비스만 따로 띄우려면 `cd agents && uv run python -m agents`를 실행합니다. 서비스가 꺼져 있어도 기존 탭은 정상 동작하고 랩 탭에만 안내가 표시됩니다. OpenAI 키가 없으면 **샘플 시연 · 규칙 기반** 모드만 사용할 수 있습니다. 설계와 작업 목록: [PLAN](docs/agent-lab/PLAN.md) · [TASKS](docs/agent-lab/TASKS.md)
+에이전트 서비스만 따로 띄우려면 `cd agents && uv run python -m agents`를 실행합니다. 서비스가 꺼져 있어도 기존 탭은 정상 동작하고 랩 탭에만 안내가 표시됩니다. OpenAI 키가 없으면 **샘플 시연 · 규칙 기반** 모드만 사용할 수 있습니다. 설계: [PLAN](docs/agent-lab/PLAN.md)
 
 ## 기존 프로젝트 업데이트 (MySQL/Docker에서 이전)
 
