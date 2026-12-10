@@ -369,3 +369,32 @@ def test_payment_amount_by_method_is_not_the_revenue_definition():
     """"결제 수단별 결제 금액"은 결제 표 자체를 묻는다. 완료 주문 조건을 요구하지 않는다(골든 agg-005)."""
     sql = "SELECT p.method, SUM(p.amount) FROM lab.v_payments p JOIN lab.v_orders o ON o.id=p.order_id GROUP BY p.method"
     assert check_intent("결제 수단별 결제 금액 합계를 알려줘", sql)["status"] == "not_checked"
+
+
+RATIO_Q = "2025년 3월 점포별로 완료 주문 중 모바일 앱 주문이 차지하는 비율을 알려줘"
+RATIO_SQL = ("SELECT s.name, COUNT(*) FILTER (WHERE o.channel='모바일 앱') * 100.0 / COUNT(*) FROM lab.v_orders o "
+             "JOIN lab.v_stores s ON s.id=o.store_id WHERE o.status='completed' "
+             "AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01' GROUP BY s.name")
+
+
+def test_ratio_question_accepts_channel_inside_filter_or_case():
+    assert check_intent(RATIO_Q, RATIO_SQL)["status"] == "matched"
+    case_sql = RATIO_SQL.replace("COUNT(*) FILTER (WHERE o.channel='모바일 앱')",
+                                 "SUM(CASE WHEN o.channel='모바일 앱' THEN 1 ELSE 0 END)")
+    assert check_intent(RATIO_Q, case_sql)["status"] == "matched"
+
+
+def test_ratio_channel_inside_filter_must_be_the_requested_one():
+    wrong = RATIO_SQL.replace("'모바일 앱'", "'오프라인'")
+    assert reasons(check_intent(RATIO_Q, wrong)) == {"채널"}
+    assert reasons(check_intent(RATIO_Q, RATIO_SQL.replace("o.channel='모바일 앱'", "o.channel<>'모바일 앱'"))) == {"채널"}
+
+
+def test_non_ratio_question_still_needs_a_where_channel_condition():
+    question = "2025년 3월 점포별 모바일 앱 완료 주문 건수를 알려줘"
+    assert reasons(check_intent(question, RATIO_SQL)) == {"채널"}
+
+
+def test_filter_channel_does_not_override_a_conflicting_where_channel():
+    conflicting = RATIO_SQL.replace("WHERE o.status='completed'", "WHERE o.status='completed' AND o.channel='오프라인'")
+    assert reasons(check_intent(RATIO_Q, conflicting)) == {"채널"}

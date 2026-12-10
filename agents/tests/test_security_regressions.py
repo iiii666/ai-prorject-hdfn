@@ -33,6 +33,15 @@ def test_query_revision_is_allowed_but_data_mutation_is_blocked():
     assert input_gate("UPDATE orders SET status='cancelled'")
 
 
+def test_same_session_may_rewrite_customer_query():
+    db, ledger = FakeDb(), MemoryStore()
+    first = "SELECT grade, COUNT(*) AS n FROM lab.v_customers GROUP BY grade"
+    rewritten = "SELECT grade, MAX(home_store_id) FROM lab.v_customers GROUP BY grade"
+    tools = SqlTools(db, MemoryStore(), "s", CONFIG, privacy_store=ledger)
+    assert isinstance(tools.run_sql(first, "count"), dict)
+    assert isinstance(tools.run_sql(rewritten, "max"), dict)
+
+
 def test_customer_repeat_limit_across_metrics_owners_and_snapshots():
     db, ledger = FakeDb(), MemoryStore()
     sql = "SELECT grade, COUNT(*) AS n FROM lab.v_customers GROUP BY grade"
@@ -40,7 +49,8 @@ def test_customer_repeat_limit_across_metrics_owners_and_snapshots():
     tools = SqlTools(db, MemoryStore(), "s", CONFIG, privacy_store=ledger)
     assert isinstance(tools.run_sql(sql, "count"), dict)
     assert tools.run_sql(sql, "count")["privacy_cached"] is True
-    assert tools.run_sql(other, "max").startswith("error:")
+    other_session = SqlTools(db, MemoryStore(), "t", CONFIG, privacy_store=ledger)
+    assert other_session.run_sql(other, "max").startswith("error:")   # 다른 세션의 다른 지표는 막힌다
     token = set_principal(Principal("another"))
     try:
         assert tools.run_sql(sql, "count").startswith("error:")
@@ -104,7 +114,6 @@ def test_privacy_applies_to_aliases_and_blocks_individual_rows():
     assert bypass.ok and bypass.changed
     assert not protect("SELECT customer_id, amount FROM lab.v_orders o "
                        "JOIN lab.v_payments p ON p.order_id=o.id").ok
-    assert not protect("SELECT SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) FROM lab.v_orders").ok
     assert not protect("SELECT p.amount, COUNT(*) FROM lab.v_payments p "
                        "JOIN lab.v_orders o ON (p.order_id=o.id)=FALSE GROUP BY p.amount").ok
     assert not protect("SELECT method, SUM(amount) FROM lab.v_payments GROUP BY method").ok

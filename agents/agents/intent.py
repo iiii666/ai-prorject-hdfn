@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-10.1"
+VERSION = "intent-2026-12-10.2"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
@@ -148,6 +148,27 @@ def _equal(predicates, name, expected, sources, tables, required_alias=None):
         if not matched:
             return False
         found = True
+    return found
+
+
+RATIO = re.compile(r"비율|비중|퍼센트|백분율|%|점유율")
+
+
+def _mentions(predicates, name, sources, tables):
+    """WHERE의 필수 조건 중 해당 열을 다루는 것이 있는지."""
+    return any(_column(c, name, sources, tables) for p in predicates for c in p.find_all(exp.Column))
+
+
+def _conditional_predicates(select):
+    """집계의 FILTER(WHERE …)와 CASE WHEN 조건에서 항상 함께 적용되는 조건(AND로 묶인 것)."""
+    found = []
+    for flt in select.find_all(exp.Filter):
+        where = flt.args.get("expression")
+        if isinstance(where, exp.Where):
+            found += _mandatory(where.this)
+    for case in select.find_all(exp.Case):
+        for branch in case.args.get("ifs") or []:
+            found += _mandatory(branch.this)
     return found
 
 
@@ -390,6 +411,12 @@ def check_intent(question, sql, answers=()):
         negative = re.search(r"(?:모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외)", channel_text)
         ok = (simple and not negative and not channel_ambiguous and len(channels) == 1 and "온라인" not in channels
               and _equal(predicates, "channel", next(iter(channels)), sources, CHANNEL_TABLES, revenue_order))
+        if (not ok and simple and not negative and not channel_ambiguous and len(channels) == 1
+                and "온라인" not in channels and RATIO.search(question)
+                and not _mentions(predicates, "channel", sources, CHANNEL_TABLES)):
+            # 비율·비중 질문은 분모에 전체 채널이 필요해 WHERE 대신 FILTER/CASE 조건에 채널을 건다.
+            ok = _equal(_conditional_predicates(select), "channel", next(iter(channels)),
+                        sources, CHANNEL_TABLES, revenue_order)
         add("채널", ok, "요청한 채널이 실제 조회 조건에 적용됐는지 확인해 주세요.")
     if stores:
         negative = re.search(r"(?:본점|점|서울)\s*(?:은|는|을|를|이|가|만)?\s*(?:제외|빼|아닌|이외|과|와|하고|및|또는|혹은|,)", store_text)

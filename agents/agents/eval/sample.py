@@ -194,7 +194,7 @@ class SampleLedger:
     def evaluation_key(self):
         return b"synthetic-evaluation-only"
 
-    def privacy_reserve(self, fingerprint, families, window_seconds):
+    def privacy_reserve(self, fingerprint, families, window_seconds, session_id=None):
         return {"id": str(uuid.uuid4()), "cached": False}
 
     def privacy_complete(self, rid, result):

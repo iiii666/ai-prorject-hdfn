@@ -210,7 +210,8 @@ class SqlTools:
                     raise ValueError("고객 집계 유형을 확인할 수 없다")
                 payload = (PRIVACY_POLICY_VERSION + "\0" + protected.sql).encode("utf-8")
                 fingerprint = hmac.new(self.privacy_store.evaluation_key(), payload, hashlib.sha256).hexdigest()
-                lease = self.privacy_store.privacy_reserve(fingerprint, families, self.config["privacy_window_seconds"])
+                lease = self.privacy_store.privacy_reserve(fingerprint, families, self.config["privacy_window_seconds"],
+                                                    session_id=str(self.sid) if self.sid else None)
                 if (lease["cached"] and hasattr(self.db, "privacy_results") and
                         lease["id"] not in self.db.privacy_results):
                     raise PrivacyLimit("이전 조회 결과는 평가의 데이터 시점과 달라 재사용할 수 없다. 보호 기간 이후 다시 평가한다")

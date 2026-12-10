@@ -107,6 +107,93 @@ def _connected_sensitive_sources(select, sources):
     return len(seen) == len(graph)
 
 
+_COMPARE = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+_ARITH = (exp.Add, exp.Sub, exp.Mul, exp.Div)
+
+
+def _safe_value(node, conditions):
+    """집계 인자로 허용하는 값 식(열·숫자·사칙연산·COALESCE·CAST·CASE). 그 밖의 형태는 거부한다(fail-closed).
+    CASE의 WHEN 조건은 conditions에 모아 하위 집단 보호 조건을 붙인다."""
+    if node is None:
+        return True
+    if isinstance(node, (exp.Column, exp.Literal, exp.Null)):
+        return True
+    if isinstance(node, (exp.Paren, exp.Neg)):
+        return _safe_value(node.this, conditions)
+    if isinstance(node, _ARITH):
+        return _safe_value(node.this, conditions) and _safe_value(node.expression, conditions)
+    if isinstance(node, exp.Cast):
+        return _safe_value(node.this, conditions)
+    if isinstance(node, exp.Coalesce):
+        return _safe_value(node.this, conditions) and all(_safe_value(e, conditions) for e in node.expressions)
+    if isinstance(node, exp.Case):
+        if node.this is not None:
+            return False
+        for branch in node.args.get("ifs") or []:
+            if not _safe_condition(branch.this, conditions) or not _safe_value(branch.args.get("true"), conditions):
+                return False
+            conditions.append(branch.this)
+        return _safe_value(node.args.get("default"), conditions)
+    return False
+
+
+def _safe_condition(node, conditions):
+    """FILTER·CASE 조건으로 허용하는 형태: 열·상수 비교, IN, BETWEEN, IS NULL, LIKE와 AND/OR/NOT 조합."""
+    if isinstance(node, (exp.Paren, exp.Not)):
+        return _safe_condition(node.this, conditions)
+    if isinstance(node, (exp.And, exp.Or)):
+        return _safe_condition(node.this, conditions) and _safe_condition(node.expression, conditions)
+    if isinstance(node, _COMPARE + (exp.Like, exp.ILike)):
+        return _safe_value(node.this, conditions) and _safe_value(node.expression, conditions)
+    if isinstance(node, exp.Is):
+        return _safe_value(node.this, conditions) and isinstance(node.expression, (exp.Null, exp.Boolean))
+    if isinstance(node, exp.In):
+        return (not node.args.get("query") and not node.args.get("unnest") and _safe_value(node.this, conditions)
+                and all(isinstance(e, (exp.Literal, exp.Null)) for e in node.expressions))
+    if isinstance(node, exp.Between):
+        return all(_safe_value(node.args.get(k), conditions) for k in ("this", "low", "high"))
+    if isinstance(node, exp.Boolean):
+        return True
+    return False
+
+
+def _cohort_guards(alias, col, cond):
+    """조건을 만족하는 쪽과 만족하지 않는 쪽 모두 고객 수가 0명이거나 5명 이상이어야 한다.
+    한쪽이 1~4명이면 합계에서 빼 개인 값을 역산할 수 있어 그룹 전체를 내지 않는다."""
+    key = exp.column(col, table=alias)
+    guards = []
+    for side in (cond.copy(), exp.Not(this=exp.Paren(this=exp.Coalesce(this=cond.copy(),
+                                                                       expressions=[exp.false()])))):
+        count = exp.Filter(this=exp.Count(this=exp.Distinct(expressions=[key.copy()])),
+                           expression=exp.Where(this=side))
+        guards.append(exp.or_(exp.EQ(this=count.copy(), expression=exp.Literal.number(0)),
+                              exp.GTE(this=count.copy(), expression=exp.Literal.number(MIN_CUSTOMERS)),
+                              copy=False))
+    return guards
+
+
+def _is_cohort_guard(node):
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if not isinstance(node, exp.Or):
+        return False
+    left, right = node.this, node.expression
+    return (isinstance(left, exp.EQ) and isinstance(left.this, exp.Filter) and isinstance(left.expression, exp.Literal)
+            and left.expression.this == "0" and isinstance(right, exp.GTE) and isinstance(right.this, exp.Filter)
+            and isinstance(right.this.this, exp.Count) and isinstance(right.expression, exp.Literal)
+            and int(float(right.expression.this)) == MIN_CUSTOMERS and left.this.sql() == right.this.sql())
+
+
+def _in_cohort_guard(node, select):
+    """HAVING 안에서 보호 조건 자체를 이루는 집계인지(보호 조건에 다시 보호 조건을 붙이지 않기 위함)."""
+    parent = node.parent
+    while parent is not None and parent is not select:
+        if isinstance(parent, exp.Or) and _is_cohort_guard(parent):
+            return True
+        parent = parent.parent
+    return False
+
+
 def protect(sql):
     try:
         tree = sqlglot.parse_one(sql, read="postgres")
@@ -135,18 +222,28 @@ def protect(sql):
             keys = {alias: CUSTOMER_KEYS[name] for alias, name in sources.items() if name in CUSTOMER_KEYS}
             if not keys or not _connected_sensitive_sources(select, sources):
                 return _fail("고객 집계는 결제·주문·고객을 올바른 키로 연결해야 한다")
-            if any(isinstance(node, (exp.Window, exp.Filter)) and node.find_ancestor(exp.Select) is select
+            if any(isinstance(node, exp.Window) and node.find_ancestor(exp.Select) is select
                    for node in select.walk()):
-                return _fail("고객 집계에서 윈도 함수와 조건부 집계는 지원하지 않는다")
+                return _fail("고객 집계에서 윈도 함수는 지원하지 않는다")
             aggregates = [a for a in select.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is select]
             if not select.args.get("group") and not aggregates:
                 return _fail("개인별 기록은 제공하지 않는다. 고객 집계로 요청한다")
+            conditions = []   # FILTER·CASE로 집계 대상을 좁히는 조건. 각각 하위 집단 보호 조건이 붙는다.
             for aggregate in aggregates:
+                if _in_cohort_guard(aggregate, select):
+                    continue
                 arg = aggregate.this
+                if isinstance(aggregate.parent, exp.Filter):
+                    where = aggregate.parent.args.get("expression")
+                    if not isinstance(where, exp.Where) or not _safe_condition(where.this, conditions):
+                        return _fail("고객 집계의 FILTER 조건이 지원하지 않는 형태다")
+                    conditions.append(where.this)
                 if isinstance(arg, exp.Distinct):
                     if len(arg.expressions) != 1 or not isinstance(arg.expressions[0], exp.Column):
                         return _fail("고객 집계의 복잡한 집계식은 지원하지 않는다")
-                elif not isinstance(arg, (exp.Column, exp.Star)):
+                elif isinstance(arg, exp.Star):
+                    pass
+                elif not _safe_value(arg, conditions):
                     return _fail("고객 집계의 조건부·복합 집계식은 지원하지 않는다")
             for projection in select.expressions:
                 if any(isinstance(star.parent, (exp.Select, exp.Column)) for star in projection.find_all(exp.Star)):
@@ -156,13 +253,20 @@ def protect(sql):
                     return _fail("고객·주문 식별자는 결과나 필터로 사용할 수 없다")
             for alias, col in keys.items():
                 count = exp.Count(this=exp.Distinct(expressions=[exp.column(col, table=alias)]))
-                threshold = exp.GTE(this=count, expression=exp.Literal.number(MIN_CUSTOMERS))
-                having = select.args.get("having")
-                existing = having.this if having else None
-                if existing is not None and _has_required_conjunct(existing, threshold):
-                    continue
-                changed = True
-                select.set("having", exp.Having(this=exp.and_(existing, threshold) if existing else threshold))
+                required = [exp.GTE(this=count, expression=exp.Literal.number(MIN_CUSTOMERS))]
+                seen_conditions = set()
+                for cond in conditions:
+                    if cond.sql(dialect="postgres") in seen_conditions:
+                        continue
+                    seen_conditions.add(cond.sql(dialect="postgres"))
+                    required += _cohort_guards(alias, col, cond)
+                for threshold in required:
+                    having = select.args.get("having")
+                    existing = having.this if having else None
+                    if existing is not None and _has_required_conjunct(existing, threshold):
+                        continue
+                    changed = True
+                    select.set("having", exp.Having(this=exp.and_(existing, threshold) if existing else threshold))
         return PrivacyResult(True, tree.sql(dialect="postgres", comments=False), applied=applied, changed=changed)
     except Exception:
         return _fail("고객 집계의 안전성을 확인할 수 없다")
@@ -211,6 +315,8 @@ def _is_threshold(node):
     """COUNT(DISTINCT 키) >= MIN_CUSTOMERS. protect가 붙이거나 모델이 미리 쓴 보호 조건."""
     if isinstance(node, exp.Paren):
         return _is_threshold(node.this)
+    if _is_cohort_guard(node):
+        return True
     if isinstance(node, exp.LTE):  # 5 <= COUNT(DISTINCT ...)
         node = exp.GTE(this=node.expression, expression=node.this)
     if not isinstance(node, exp.GTE):
