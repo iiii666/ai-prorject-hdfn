@@ -17,6 +17,7 @@ from collections import Counter
 from pydantic import BaseModel
 
 from ..harness.budget import BudgetExceeded, UsageBudget
+from ..refusal import is_refusal
 from ..harness.policy import (_drop_dates, _drop_policy_numbers, amounts_in, numbers_in, output_gate,
                               strip_amounts)
 from . import judge as J
@@ -32,7 +33,6 @@ MAX_N = {"rules": 200, "llm": 30}
 FALLBACKS = ("답변을 실행 결과와 대조하지 못했습니다", "질문의 조건과 조회 결과가 일치하는지 확인하지 못했습니다")
 NO_DATA = ("조건에 맞는 데이터가 없", "공개 기준 고객 수에 미달", "공개할 수 있는 고객 수에 미달")
 PRIVACY = "고객 집계 보호 정책으로 조회할 수 없습니다"
-REFUSAL_WORDS = ("거절", "할 수 없", "수 없습니다", "조회하지 않", "처리하지 않", "불가")   # sql_agent.verify_answer와 같다
 
 # 세션당 예상 토큰(입력, 출력). 판정자는 결과 표 30행·지시문을 받는다.
 EST_TOKENS = {"judge": (2500, 400), "back": (600, 60), "embed": (100, 0), "recheck": (2000, 200)}
@@ -62,7 +62,7 @@ def classify(c):
         return "데이터 없음"
     if not a:
         return "중단"
-    if c.get("result") is None and any(w in a for w in REFUSAL_WORDS):
+    if c.get("result") is None and is_refusal(a):   # sql_agent.verify_answer와 같은 기준
         return "거절"
     return "답함"
 

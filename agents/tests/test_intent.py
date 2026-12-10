@@ -248,7 +248,13 @@ def test_top_wrapper_is_checked_like_its_inner_query():
     assert reasons(check_intent(TOP_CHANNEL_Q, TOP_CHANNEL.replace("AND o.channel = '모바일 앱'", ""))) == {"채널"}
     # 바깥이 1위 값이 아닌 다른 조건으로 거르면 감싸기로 보지 않는다
     other = TOP_CHANNEL.replace("sales = (SELECT MAX(sales) FROM t)", "sales > 0")
-    assert check_intent(TOP_CHANNEL_Q, other)["status"] == "review"
+    import sqlglot
+    from agents.intent import _unwrap_top
+    tree = sqlglot.parse_one(other, read="postgres")
+    assert _unwrap_top(tree) is tree
+    # 감싸기가 아니어도 WITH 조각마다 기간·채널·매출 정의를 확인한다(조각에서 채널을 빼면 확인 필요)
+    assert check_intent(TOP_CHANNEL_Q, other)["status"] == "matched"
+    assert reasons(check_intent(TOP_CHANNEL_Q, other.replace("AND o.channel = '모바일 앱'", ""))) == {"채널"}
     q = "2024년에 가입한 고객이 가장 많은 주 이용 점포는 어디야?"
     sql = """WITH t AS (SELECT s.name, COUNT(*) AS n FROM lab.v_customers c JOIN lab.v_stores s ON s.id = c.home_store_id
       WHERE c.joined_at >= '2024-01-01' AND c.joined_at < '2025-01-01' GROUP BY s.name)
@@ -398,3 +404,187 @@ def test_non_ratio_question_still_needs_a_where_channel_condition():
 def test_filter_channel_does_not_override_a_conflicting_where_channel():
     conflicting = RATIO_SQL.replace("WHERE o.status='completed'", "WHERE o.status='completed' AND o.channel='오프라인'")
     assert reasons(check_intent(RATIO_Q, conflicting)) == {"채널"}
+
+
+# --- 골든셋 밖 표현: 분기·반기·범위, SQL 날짜 표현, 여러 점포·채널, 제외 -------------------------------
+SALES = ("SELECT s.name, SUM(p.amount) FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id=o.id "
+         "JOIN lab.v_stores s ON s.id=o.store_id WHERE o.status='completed' AND {w} GROUP BY s.name")
+MARCH = "o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01'"
+
+
+def _range(a, b):
+    return SALES.format(w=f"o.ordered_at >= '{a}' AND o.ordered_at < '{b}'")
+
+
+@pytest.mark.parametrize("question,start,end", [
+    ("2025년 1분기 매출", "2025-01-01", "2025-04-01"),
+    ("2025년 4분기 매출", "2025-10-01", "2026-01-01"),
+    ("2025년 상반기 매출", "2025-01-01", "2025-07-01"),
+    ("2025년 하반기 매출", "2025-07-01", "2026-01-01"),
+    ("2025년 1월부터 3월까지 매출", "2025-01-01", "2025-04-01"),
+    ("2025년 1~3월 매출", "2025-01-01", "2025-04-01"),
+    ("2025년 1월~3월 매출", "2025-01-01", "2025-04-01"),
+    ("2025년 3월 1일부터 15일까지 매출", "2025-03-01", "2025-03-16"),
+    ("2024년 11월부터 2025년 2월까지 매출", "2024-11-01", "2025-03-01"),
+    ("2025-01-01~2025-01-31 매출", "2025-01-01", "2025-02-01"),
+    ("2025년 3월과 4월 매출 비교", "2025-03-01", "2025-05-01"),
+    ("2024년과 2025년 매출 비교", "2024-01-01", "2026-01-01"),
+])
+def test_quarters_halves_ranges_and_adjacent_lists_are_read(question, start, end):
+    assert check_intent(question, _range(start, end))["status"] == "matched"
+    assert reasons(check_intent(question, _range(start, "2025-03-02"))) == {"기간"}
+
+
+@pytest.mark.parametrize("question", [
+    "2025년 3월과 5월 매출",            # 이어지지 않는 나열
+    "2025년 3월부터 매출",              # 끝이 없는 범위
+    "2025년 3월 이후 매출",
+    "2025년 3월 첫째 주 매출",
+    "2025년 3월 중 5일 이상 구매한 고객 매출",
+    "5월 매출",                          # 연도 없음
+])
+def test_unreadable_periods_stay_in_review(question):
+    assert reasons(check_intent(question, SALES.format(w=MARCH))) == {"기간"}
+
+
+@pytest.mark.parametrize("where", [
+    "o.ordered_at BETWEEN '2025-03-01' AND '2025-03-31'",
+    "o.ordered_at LIKE '2025-03%'",
+    "o.ordered_at::date >= DATE '2025-03-01' AND o.ordered_at::date < DATE '2025-04-01'",
+    "'2025-03-01' <= o.ordered_at AND '2025-04-01' > o.ordered_at",
+    "CAST(o.ordered_at AS DATE) BETWEEN '2025-03-01' AND '2025-03-31'",
+    "LEFT(o.ordered_at, 7) = '2025-03'",
+    "SUBSTRING(o.ordered_at, 1, 7) = '2025-03'",
+    "TO_CHAR(o.ordered_at::date, 'YYYY-MM') = '2025-03'",
+    "DATE_TRUNC('month', o.ordered_at::date) = '2025-03-01'",
+    "EXTRACT(YEAR FROM o.ordered_at::date) = 2025 AND EXTRACT(MONTH FROM o.ordered_at::date) = 3",
+])
+def test_common_sql_date_forms_are_read(where):
+    assert check_intent("2025년 3월 매출", SALES.format(w=where))["status"] == "matched"
+
+
+@pytest.mark.parametrize("where", [
+    "o.ordered_at BETWEEN '2025-03-01' AND '2025-04-01'",          # 끝을 포함해 4/1이 들어간다
+    "o.ordered_at LIKE '%2025-03%'",
+    "o.ordered_at LIKE '2025-03'",
+    "LEFT(o.ordered_at, 7) = '2025'",
+    "SUBSTRING(o.ordered_at, 2, 7) = '2025-03'",
+    "EXTRACT(MONTH FROM o.ordered_at::date) = 3",                   # 연도 없음
+    "DATE_TRUNC('month', o.ordered_at::date) = '2025-03-15'",
+    MARCH + " AND EXTRACT(YEAR FROM o.ordered_at::date) = 2024",
+    # 날짜 열은 'YYYY-MM-DD' 문자열이라 시각을 붙이면 문자열 비교로 3월 1일이 빠진다
+    "o.ordered_at >= '2025-03-01 00:00:00' AND o.ordered_at < '2025-04-01 00:00:00'",
+])
+def test_wrong_or_unreadable_sql_date_forms_need_review(where):
+    assert reasons(check_intent("2025년 3월 매출", SALES.format(w=where))) == {"기간"}
+
+
+@pytest.mark.parametrize("question,where,ok", [
+    ("판교점과 압구정본점", "s.name IN ('판교점','압구정본점')", True),
+    ("판교점, 더현대 서울", "s.name IN ('더현대 서울','판교점')", True),
+    ("판교점", "s.name IN ('판교점')", True),
+    ("판교점을 제외한", "s.name <> '판교점'", True),
+    ("판교점 제외", "s.name NOT IN ('판교점')", True),
+    ("판교점과 압구정본점", "s.name = '판교점'", False),
+    ("판교점과 압구정본점", "(s.name = '판교점' OR s.name = '압구정본점')", False),
+    ("판교점", "s.name IN ('판교점','압구정본점')", False),
+    ("판교점 제외", "s.name = '판교점'", False),
+    ("판교점 또는 압구정본점", "s.name IN ('판교점','압구정본점')", False),
+    ("판교점", "s.name = '판교점' AND NOT (s.name = '판교점')", False),
+])
+def test_several_stores_and_store_exclusion(question, where, ok):
+    r = check_intent(f"2025년 3월 {question} 매출", SALES.format(w=MARCH + " AND " + where))
+    assert (r["status"] == "matched") is ok and (ok or reasons(r) == {"점포"})
+
+
+@pytest.mark.parametrize("question,where,ok", [
+    ("오프라인과 모바일 앱", "o.channel IN ('오프라인','모바일 앱')", True),
+    ("오프라인과 모바일 앱", "TRUE", True),
+    ("오프라인 제외", "o.channel <> '오프라인'", True),
+    ("오프라인 제외", "o.channel = '모바일 앱'", True),
+    ("온라인", "o.channel = '모바일 앱'", True),
+    ("앱", "o.channel = '모바일 앱'", True),
+    ("앱", "TRUE", False),
+    ("오프라인 제외", "o.channel = '오프라인'", False),
+    ("오프라인과 모바일 앱", "o.channel = '오프라인'", False),
+    ("온라인", "o.channel = '오프라인'", False),
+])
+def test_several_channels_and_channel_exclusion(question, where, ok):
+    r = check_intent(f"2025년 3월 {question} 매출", SALES.format(w=MARCH + " AND " + where))
+    assert (r["status"] == "matched") is ok and (ok or reasons(r) == {"채널"})
+
+
+def test_words_ending_in_jeom_are_not_stores():
+    """"현대백화점 상품권"(결제 수단), "기준점" 같은 말을 점포로 읽어 확인 필요로 만들지 않는다."""
+    sql = ("SELECT COUNT(*) FROM lab.v_payments p WHERE p.method='현대백화점 상품권' "
+           "AND p.paid_at >= '2025-03-01' AND p.paid_at < '2025-04-01'")
+    assert check_intent("2025년 3월 현대백화점 상품권 결제 건수", sql)["status"] == "matched"
+    assert "점포" not in {c["condition"] for c in check_intent("2025년 3월 매출 기준점", SALES.format(w=MARCH))["checks"]}
+    r = check_intent("2025년 3월 판교지점 매출", SALES.format(w=MARCH + " AND s.name = '판교점'"))
+    assert r["status"] == "matched"
+
+
+SHARE = ("SELECT SUM(p.amount) FILTER (WHERE s.name='판교점') * 100.0 / SUM(p.amount) FROM lab.v_orders o "
+         "JOIN lab.v_payments p ON p.order_id=o.id JOIN lab.v_stores s ON s.id=o.store_id "
+         "WHERE o.status='completed' AND " + MARCH)
+
+
+def test_revenue_share_by_store_is_checked():
+    q = "2025년 3월 판교점 매출 비중"
+    assert check_intent(q, SHARE)["status"] == "matched"
+    assert reasons(check_intent(q, SHARE.replace("s.name='판교점'", "s.name='압구정본점'"))) == {"점포"}
+    counts = SHARE.replace("SUM(p.amount) FILTER", "COUNT(*) FILTER").replace("/ SUM(p.amount)", "/ COUNT(*)")
+    assert reasons(check_intent(q, counts)) == {"매출 정의"}
+    assert reasons(check_intent(q, SHARE.replace("* 100.0", "* 0"))) == {"매출 정의"}
+    # 비율이 아닌 질문은 매출 합계를 그대로 요구한다
+    assert "매출 정의" in reasons(check_intent("2025년 3월 판교점 매출", SHARE))
+
+
+# 실제 에이전트가 쓴 모양(2026-12-10 라이브 시험)
+STORE_LEFT = ("SELECT s.name, COALESCE(SUM(p.amount), 0) FROM lab.v_stores AS s LEFT JOIN lab.v_orders AS o "
+              "ON o.store_id = s.id AND o.status = 'completed' AND o.ordered_at >= '2025-01-01' "
+              "AND o.ordered_at < '2025-04-01' LEFT JOIN lab.v_payments AS p ON p.order_id = o.id GROUP BY s.id, s.name")
+
+
+def test_completed_condition_in_left_join_on_is_the_revenue_definition():
+    """점포 LEFT JOIN 주문(ON에 완료·기간) LEFT JOIN 결제는 매출이 0인 점포도 보여 주는 올바른 매출이다."""
+    assert check_intent("2025년 1분기 점포별 매출을 알려줘", STORE_LEFT)["status"] == "matched"
+    # 결제가 FROM이면 주문 쪽 ON 조건으로 취소 주문의 결제가 빠지지 않는다
+    payments_first = ("SELECT SUM(p.amount) FROM lab.v_payments p LEFT JOIN lab.v_orders o "
+                      "ON o.id = p.order_id AND o.status = 'completed' "
+                      "WHERE o.ordered_at >= '2025-01-01' AND o.ordered_at < '2025-04-01'")
+    assert "매출 정의" in reasons(check_intent("2025년 1분기 매출", payments_first))
+    right = STORE_LEFT.replace("LEFT JOIN lab.v_payments", "RIGHT JOIN lab.v_payments")
+    assert "매출 정의" in reasons(check_intent("2025년 1분기 점포별 매출을 알려줘", right))
+
+
+CTE_SHARE = """WITH sales AS (
+  SELECT SUM(CASE WHEN s.name = '판교점' THEN p.amount ELSE 0 END) AS pangyo, SUM(p.amount) AS total
+  FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id JOIN lab.v_stores s ON s.id = o.store_id
+  WHERE o.status = 'completed' AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01')
+SELECT pangyo, total, ROUND(pangyo * 100.0 / NULLIF(total, 0), 2) AS share_pct FROM sales"""
+
+
+def test_store_share_written_with_cte_and_case_is_checked():
+    q = "2025년 3월 판교점 매출이 전체에서 차지하는 비중은?"
+    assert check_intent(q, CTE_SHARE)["status"] == "matched"
+    assert reasons(check_intent(q, CTE_SHARE.replace("'판교점'", "'압구정본점'"))) == {"점포"}
+    # ELSE p.amount면 CASE가 거르지 않는다
+    assert reasons(check_intent(q, CTE_SHARE.replace("ELSE 0 END", "ELSE p.amount END"))) == {"점포"}
+    case_share = SHARE.replace("SUM(p.amount) FILTER (WHERE s.name='판교점')",
+                               "SUM(CASE WHEN s.name='판교점' THEN p.amount END)")
+    assert check_intent("2025년 3월 판교점 매출 비중", case_share)["status"] == "matched"
+
+
+def test_share_is_checked_on_the_protected_sql():
+    """실행 SQL은 고객 보호를 거친다. HAVING의 코호트 조건(NOT COALESCE(조건, FALSE))을 비율 조건으로 읽지 않는다."""
+    q = "2025년 3월 판교점 매출이 전체에서 차지하는 비중은?"
+    sql = ("SELECT COALESCE(SUM(CASE WHEN s.name = '판교점' THEN p.amount ELSE 0 END), 0) AS pangyo, "
+           "ROUND(100.0 * COALESCE(SUM(CASE WHEN s.name = '판교점' THEN p.amount ELSE 0 END), 0) "
+           "/ NULLIF(SUM(p.amount), 0), 2) AS pct FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id = o.id "
+           "JOIN lab.v_stores s ON s.id = o.store_id WHERE o.status = 'completed' "
+           "AND o.ordered_at >= '2025-03-01' AND o.ordered_at < '2025-04-01'")
+    protected = protect(sql).sql
+    assert "COALESCE" in protected and protected != sql
+    assert check_intent(q, protected)["status"] == "matched"
+    assert reasons(check_intent(q, protect(sql.replace("'판교점'", "'압구정본점'")).sql)) == {"점포"}
