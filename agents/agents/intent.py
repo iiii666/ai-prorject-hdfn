@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-09.2"
+VERSION = "intent-2026-12-10.1"
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
@@ -30,10 +30,42 @@ REVENUE_DIMENSIONS = {"v_stores": ("v_orders", "store_id"), "v_customers": ("v_o
 # Views whose rows are dated events. A query component that reads one must carry the period.
 FACT_VIEWS = {"v_orders", "v_payments", "v_campaign_targets", "v_app_sessions", "v_budget_daily", "v_campaign_spend"}
 CHANNEL_TABLES = {"v_orders", "v_app_sessions", "v_campaign_targets", "v_campaigns", "v_campaign_spend", "v_budget_daily"}
-PERIOD = re.compile(r"지난\s*(?:달|월|주|해)|이번\s*(?:달|월|주|해)|최근|작년|올해|전년|금년|"
+PERIOD = re.compile(r"지난\s*(?:달|월|주|해|분기)|이번\s*(?:달|월|주|해|분기)|전\s*분기|최근|작년|올해|올\s*한\s*해|전년|금년|"
+                    r"연초|연말|어제|오늘|"
                     r"(?<!\d)20\d{2}(?!\d)|\d+\s*(?:일|주|월|개월|년|분기)|상반기|하반기")
-STORE = re.compile(r"더현대\s*서울|[가-힣A-Za-z0-9]{2,20}(?:본점|점)")
-CHANNEL = re.compile(r"모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인")
+# "26년", "'26년", "26년도"처럼 두 자리로 쓴 연도는 20xx년으로 읽는다. 데이터가 2020년대 표본이라 20~39만 연도로 본다.
+# "25년간", "30년 이상"처럼 기간·햇수를 뜻하는 표현은 연도가 아니므로 건드리지 않는다.
+YEAR2 = re.compile(r"(?<!\d)['’‘]?([2-3]\d)\s*년(?:도)?(?!\s*(?:간|동안|째|전|후|차|이상|이하|미만|이내|넘))")
+
+
+def normalize_years(text):
+    return YEAR2.sub(lambda m: f"20{m[1]}년", text or "")
+
+
+STORE = re.compile(r"더현대\s*서울|[가-힣A-Za-z0-9]{2,20}(?:본점|점)|압구정|판교|더현대|(?<![가-힣])본점")
+# 점포 이름은 DB의 이름(v_stores.name)으로 맞춘다. 약칭·띄어쓰기 차이는 같은 점포로 본다. 본점은 압구정본점이다.
+STORE_NAMES = {"압구정": "압구정본점", "본점": "압구정본점", "판교": "판교점", "더현대": "더현대 서울", "더현대서울": "더현대 서울"}
+
+
+def canonical_store(name):
+    key = re.sub(r"\s+", "", name)
+    return STORE_NAMES.get(key, key)
+
+
+# 채널: "매장에서 구매", "앱 주문"처럼 채널을 뜻하는 말도 채널 조건으로 본다. "매장별"·"매장 매출"은 점포 이야기라 제외.
+CHANNEL = re.compile(r"모바일(?:\s*앱)?|앱\s*채널|오프라인|온라인|앱\s*(?:주문|구매|결제)|앱(?:에서|으로)|"
+                     r"매장(?:에서)?\s*(?:구매|주문|결제)")
+
+
+def canonical_channel(text):
+    if "오프라인" in text or text.startswith("매장"):
+        return "오프라인"
+    return "온라인" if "온라인" in text else "모바일 앱"
+
+
+# 매출과 같은 말. "실적"(예산·실적 표)과 "결제 금액"(결제 수단별 합계처럼 결제 표 자체를 묻는 말)은 매출 정의
+# (완료 주문)와 다른 질문일 수 있어 넣지 않는다. 골든 문항 agg-005가 "결제 수단별 결제 금액 합계"다.
+REVENUE = r"매출|판매액|판매\s*금액"
 ABSOLUTE = re.compile(r"(?<!\d)(20\d{2})(?:\s*년(?:\s*(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?)?"
                       r"|[-./](\d{1,2})(?:[-./](\d{1,2}))?)?(?!\d)")
 
@@ -299,23 +331,26 @@ def _join_predicates(select):
 
 def check_intent(question, sql, answers=()):
     """Return checked conditions and whether a final answer needs review."""
+    question = normalize_years(question)
+    answers = [normalize_years(a) for a in (answers or [])]
     reset_period = re.compile(r"전체\s*기간|기간\s*(?:제한\s*없|전체)")
     period = _period(_latest(question, answers, PERIOD, reset_period))
     channel_text = _latest(question, answers, CHANNEL, re.compile(r"전체\s*채널|모든\s*채널"))
     channels = set(CHANNEL.findall(channel_text))
-    channels = {"오프라인" if c == "오프라인" else "온라인" if c == "온라인" else "모바일 앱" for c in channels}
+    channels = {canonical_channel(c) for c in channels}
     channel_all = bool(re.search(r"전체\s*채널|모든\s*채널", channel_text))
     channel_ambiguous = channel_all and bool(channels)
     if channel_all and not channels:
         channels.clear()
     store_text = _latest(question, answers, STORE, re.compile(r"전체\s*점포|모든\s*점포"))
-    stores = set(STORE.findall(store_text))
+    stores = {canonical_store(x) for x in STORE.findall(store_text)}
     store_all = bool(re.search(r"전체\s*점포|모든\s*점포", store_text))
     store_ambiguous = store_all and bool(stores)
     if store_all and not stores:
         stores.clear()
-    revenue_text = _latest(question, answers, re.compile(r"매출"))
-    revenue = "매출" in revenue_text and not re.search(r"매출\s*(?:목표|예산|계획|예측)", revenue_text)
+    revenue_text = _latest(question, answers, re.compile(REVENUE))
+    revenue = (bool(re.search(REVENUE, revenue_text))
+               and not re.search(rf"(?:{REVENUE})\s*(?:목표|예산|계획|예측)", revenue_text))
     checks = []
     if not (period or channels or stores or revenue):
         return {"version": VERSION, "status": "not_checked", "checks": checks}
@@ -335,9 +370,9 @@ def check_intent(question, sql, answers=()):
         checks.append({"condition": label, "status": "matched" if ok else "review", "reason": reason if not ok else ""})
 
     revenue_order = (_revenue_order(select, predicates, sources) if revenue and simple
-                     and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text) else None)
+                     and not re.search(rf"(?:취소|환불).*(?:{REVENUE})|(?:{REVENUE}).*(?:취소|환불)", revenue_text) else None)
     revenue_cte = False
-    if parts and revenue and not re.search(r"(?:취소|환불).*매출|매출.*(?:취소|환불)", revenue_text):
+    if parts and revenue and not re.search(rf"(?:취소|환불).*(?:{REVENUE})|(?:{REVENUE}).*(?:취소|환불)", revenue_text):
         revenue_cte = any(_revenue_order(sel, preds, srcs) for sel, srcs, preds in parts)
     if period:
         if simple:

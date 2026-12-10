@@ -142,6 +142,7 @@ export const post = <T>(path: string, body: unknown) =>
 
 export const lab = {
   health: () => request<LabHealth>("/api/lab/health"),
+  privacy: () => request<{ window_seconds: number; remaining_seconds: number }>("/api/lab/privacy"),
   login: (username: string, password: string) => post<{ authenticated: boolean }>("/api/lab/auth/login", { username, password }),
   logout: () => post<{ authenticated: boolean }>("/api/lab/auth/logout", {}),
   sessions: () =>

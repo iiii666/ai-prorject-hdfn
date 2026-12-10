@@ -194,6 +194,12 @@ def create_app(settings: Settings = SETTINGS, db=None, sql=None, evals=None, aut
     def answer(sid: str, body: AnswerBody):
         return call(need(sql).answer, sid, body.call_id, body.text, body.option, body.version)
 
+    @app.get("/lab/privacy")
+    def privacy_status():
+        """고객 집계 보호 기간이 끝나기까지 남은 시간. 새 고객 집계 질문은 이 시간이 지나야 할 수 있다."""
+        remaining = store.privacy_remaining_seconds() if store is not None and hasattr(store, "privacy_remaining_seconds") else 0
+        return {"window_seconds": settings.privacy_window_seconds, "remaining_seconds": remaining}
+
     @app.get("/lab/sql/saved")
     def list_saved():
         # Earlier clients could set this field without any verification.

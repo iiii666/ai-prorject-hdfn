@@ -92,6 +92,13 @@ class MemoryStore:
                                          "expires_at": now_time + timedelta(seconds=window_seconds)})
             return {"id": rid, "cached": False}
 
+    def privacy_remaining_seconds(self):
+        """고객 집계 보호 기간이 끝나기까지 남은 초(없으면 0). privacy_reserve가 막는 기준과 같다."""
+        with self._locks_guard:
+            now_time = datetime.now(timezone.utc)
+            ends = [r["expires_at"] for r in self.privacy_queries if r["expires_at"] > now_time]
+            return max(0, int((max(ends) - now_time).total_seconds() + 0.999)) if ends else 0
+
     def privacy_complete(self, rid, result):
         with self._locks_guard:
             r = next(x for x in self.privacy_queries if x["id"] == rid)
@@ -414,6 +421,11 @@ class PgStore:
                       " VALUES (%s,%s,%s,%s,'pending',now()+(%s * interval '1 second'))",
                       (rid, fingerprint, families, current_principal().username, window_seconds))
             return {"id": rid, "cached": False}
+
+    def privacy_remaining_seconds(self):
+        row = self._one("SELECT COALESCE(CEIL(EXTRACT(EPOCH FROM max(expires_at) - now())), 0)::int"
+                                " FROM lab_privacy_queries WHERE expires_at > now()")
+        return max(0, int(row[0])) if row else 0
 
     def privacy_complete(self, rid, result):
         self.db.execute("UPDATE lab_privacy_queries SET state='complete',result=%s WHERE id=%s AND owner_id=%s AND state='pending'",

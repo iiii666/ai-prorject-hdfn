@@ -270,3 +270,102 @@ def test_cte_query_leaves_store_and_channel_conditions_for_review():
     q = "2025년 3월 판교점 예산 집행액과 완료 주문 매출을 알려줘"
     sql = BUDGET_SALES + " WHERE st.name = '판교점'"
     assert reasons(check_intent(q, sql)) == {"점포"}
+
+
+ORDERS_2026 = ("SELECT s.name, COUNT(DISTINCT o.customer_id) FROM lab.v_orders o JOIN lab.v_stores s ON s.id=o.store_id "
+               "WHERE o.ordered_at >= '2026-01-01' AND o.ordered_at < '2027-01-01' GROUP BY s.name")
+
+
+@pytest.mark.parametrize("question", ["26년 고객 수", "'26년 고객 수", "26년도 고객 수", "26 년 고객 수", "2026년 고객 수"])
+def test_two_digit_year_reads_as_that_year(question):
+    """"26년"은 2026년이다. 두 자리 연도를 못 읽어 올바른 SQL까지 '확인 필요'가 되던 문제(G5e)."""
+    assert check_intent(question, ORDERS_2026)["status"] == "matched"
+
+
+def test_two_digit_year_still_catches_a_wrong_period_or_store():
+    wrong_year = ORDERS_2026.replace("2026-01-01", "2025-01-01").replace("2027-01-01", "2026-01-01")
+    assert check_intent("26년 고객 수", wrong_year)["status"] == "review"
+    wrong_store = ORDERS_2026.replace("WHERE", "WHERE s.name='판교점' AND")
+    assert reasons(check_intent("26년 압구정본점 고객 수", wrong_store)) >= {"점포"}
+
+
+def test_durations_are_not_read_as_years():
+    """"25년간", "30년 이상"은 햇수다. 연도로 바꾸지 않는다."""
+    from agents.intent import normalize_years
+    assert normalize_years("25년간 고객 추이") == "25년간 고객 추이"
+    assert normalize_years("30년 이상 거래한 고객") == "30년 이상 거래한 고객"
+    assert normalize_years("26년 3월과 '25년도") == "2026년 3월과 2025년"
+    assert normalize_years("2026년 고객") == "2026년 고객"
+
+
+@pytest.mark.parametrize("question", ["올 한 해 고객 수", "올 한해 고객 수", "이번 분기 고객 수", "연초부터 고객 수"])
+def test_relative_period_wording_is_flagged_not_skipped(question):
+    """기간으로 읽지 못해 아예 검사하지 않던 표현은, 최소한 '확인 필요'로 표시한다."""
+    assert check_intent(question, ORDERS_2026)["status"] == "review"
+
+
+def _orders(store=None, channel=None):
+    w = ["o.ordered_at >= '2026-01-01'", "o.ordered_at < '2027-01-01'"]
+    if store:
+        w.insert(0, f"s.name = '{store}'")
+    if channel:
+        w.append(f"o.channel = '{channel}'")
+    return ("SELECT s.name, COUNT(DISTINCT o.customer_id) FROM lab.v_orders o JOIN lab.v_stores s ON s.id=o.store_id "
+            "WHERE " + " AND ".join(w) + " GROUP BY s.name")
+
+
+@pytest.mark.parametrize("question,store", [
+    ("2026년 압구정 고객 수", "압구정본점"), ("2026년 압구정 매장 고객 수", "압구정본점"),
+    ("2026년 본점 고객 수", "압구정본점"), ("2026년 압구정과 본점 고객 수", "압구정본점"),
+    ("2026년 판교 고객 수", "판교점"), ("2026년 더현대 고객 수", "더현대 서울"), ("2026년 더현대서울 고객 수", "더현대 서울"),
+])
+def test_store_nicknames_are_checked_against_the_store_filter(question, store):
+    """점포 약칭도 점포 조건으로 확인한다. 다른 점포의 SQL이면 통과시키지 않는다."""
+    assert check_intent(question, _orders(store))["status"] == "matched"
+    other = "판교점" if store != "판교점" else "압구정본점"
+    r = check_intent(question, _orders(other))
+    assert r["status"] == "review" and "점포" in reasons(r)
+
+
+@pytest.mark.parametrize("question,channel,wrong", [
+    ("2026년 압구정본점 매장 구매 고객 수", "오프라인", "모바일 앱"),
+    ("2026년 압구정본점 매장에서 주문한 고객 수", "오프라인", "모바일 앱"),
+    ("2026년 압구정본점 앱 주문 고객 수", "모바일 앱", "오프라인"),
+    ("2026년 압구정본점 앱에서 구매한 고객 수", "모바일 앱", "오프라인"),
+])
+def test_channel_synonyms_are_checked_against_the_channel_filter(question, channel, wrong):
+    assert check_intent(question, _orders("압구정본점", channel))["status"] == "matched"
+    r = check_intent(question, _orders("압구정본점", wrong))
+    assert r["status"] == "review" and "채널" in reasons(r)
+
+
+def test_store_words_that_are_not_channels_stay_unchecked():
+    """"매장별", "압구정 매장"은 점포 이야기다. 채널 조건으로 읽지 않는다."""
+    assert "채널" not in {c["condition"] for c in check_intent("2026년 매장별 고객 수", _orders())["checks"]}
+    assert "채널" not in {c["condition"] for c in check_intent("2026년 압구정 매장 고객 수", _orders("압구정본점"))["checks"]}
+
+
+REVENUE_SQL = ("SELECT SUM(p.amount) FROM lab.v_orders o JOIN lab.v_payments p ON p.order_id=o.id "
+               "JOIN lab.v_stores s ON s.id=o.store_id WHERE s.name='압구정본점' {extra} "
+               "AND o.ordered_at >= '2026-01-01' AND o.ordered_at < '2027-01-01'")
+
+
+@pytest.mark.parametrize("word", ["매출", "판매액", "판매 금액 합계"])
+def test_revenue_synonyms_need_the_revenue_definition(word):
+    good = REVENUE_SQL.format(extra="AND o.status='completed'")
+    bad = REVENUE_SQL.format(extra="AND o.status='cancelled'")
+    assert check_intent(f"2026년 압구정본점 {word}", good)["status"] == "matched"
+    r = check_intent(f"2026년 압구정본점 {word}", bad)
+    assert r["status"] == "review" and "매출 정의" in reasons(r)
+
+
+def test_budget_actual_wording_is_not_read_as_revenue():
+    """"실적"은 예산·실적 표를 가리킬 수 있어 매출 정의로 보지 않는다."""
+    r = check_intent("2026년 압구정본점 실적", REVENUE_SQL.format(extra="AND o.status='cancelled'"))
+    assert "매출 정의" not in {c["condition"] for c in r["checks"]}
+
+
+def test_payment_amount_by_method_is_not_the_revenue_definition():
+    """"결제 수단별 결제 금액"은 결제 표 자체를 묻는다. 완료 주문 조건을 요구하지 않는다(골든 agg-005)."""
+    sql = "SELECT p.method, SUM(p.amount) FROM lab.v_payments p JOIN lab.v_orders o ON o.id=p.order_id GROUP BY p.method"
+    assert check_intent("결제 수단별 결제 금액 합계를 알려줘", sql)["status"] == "not_checked"
