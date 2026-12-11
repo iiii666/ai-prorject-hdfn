@@ -28,6 +28,9 @@ with sync_playwright() as p:
     page.on('response', lambda r: r.status >= 400 and errors.append(f'{r.status} {r.request.method} {r.url}'))
     page.goto(base + '/#sqlagent')
     expect(page.get_by_role('heading', name='SQL 에이전트', exact=True)).to_be_visible(timeout=30000)
+    # 기본 실행 모드는 실제 AI다. 이 검증은 비용 없는 샘플 시연(demo)으로 한다.
+    page.get_by_role('combobox', name='실행 모드', exact=True).select_option('demo')
+    expect(page.get_by_text('샘플 시연 · 규칙 기반', exact=True)).to_be_visible()
     box = page.get_by_role('textbox', name='SQL 질문', exact=True)
     submit = page.get_by_role('button', name='질문 실행', exact=True)
     card = page.get_by_role('region', name='SQL 승인')
