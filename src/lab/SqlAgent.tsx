@@ -24,7 +24,6 @@ import {
 import {
   lab,
   stopTone,
-  usd,
   type Cell,
   type LabResult,
   type Pending,
@@ -301,7 +300,8 @@ export default function SqlAgent() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [saved, setSaved] = useState<SavedQuery[]>([]);
   const [question, setQuestion] = useState("");
-  const [mode, setMode] = useState("demo");
+  // 기본은 실제 AI. 서비스에 키가 없어 live를 못 쓰면 샘플 시연으로 바꾼다.
+  const [mode, setMode] = useState("live");
   const [busy, setBusy] = useState(false);
   // 이번 요청(질문·승인·답변 한 번)이 시작된 시각과, 끝난 요청이 걸린 시간
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -342,6 +342,10 @@ export default function SqlAgent() {
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, [guardEnds, refreshGuard]);
+
+  useEffect(() => {
+    if (health && !health.modes.includes("live")) setMode("demo");
+  }, [health]);
 
   const refreshLists = useCallback(() => {
     lab.sessions().then((r) => setSessions(r.sessions)).catch(() => {});
@@ -417,17 +421,6 @@ export default function SqlAgent() {
             </option>
           </select>
         </label>
-        {busy && startedAt !== null ? (
-          <span className="lab-time">
-            <Timer size={13} /> 응답 생성 중 <Elapsed since={startedAt} label="응답 경과 시간" />
-          </span>
-        ) : (
-          lastMs !== null && (
-            <span className="lab-time" aria-label="마지막 응답 시간">
-              <Timer size={13} /> 마지막 응답 {seconds(lastMs)}
-            </span>
-          )
-        )}
         <span
           className={`lab-time ${guardLeft > 0 ? "bad" : ""}`}
           aria-label="고객 집계 보호 기간"
@@ -437,11 +430,6 @@ export default function SqlAgent() {
             ? `고객 집계 보호 중 · 남은 시간 ${Math.floor(guardLeft / 60)}분 ${String(guardLeft % 60).padStart(2, "0")}초`
             : "고객 집계 조회 가능"}
         </span>
-        {session && (
-          <span className="lab-cost" aria-label="세션 비용">
-            누적 {usd(session.cost_usd)} / 예산 {usd(session.cost_limit_usd)}
-          </span>
-        )}
       </div>
       <div className="lab-layout">
         <aside className="lab-side">
@@ -460,6 +448,7 @@ export default function SqlAgent() {
                   className={session?.id === s.id ? "active" : ""}
                   onClick={() => {
                     setLastMs(null);
+                    setQuestion("");
                     lab.session(s.id).then(setSession).catch((e) => setError(e.message));
                   }}
                 >
@@ -499,7 +488,10 @@ export default function SqlAgent() {
             className="lab-ask-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (question.trim()) drive(lab.create(question.trim(), mode));
+              const q = question.trim();
+              if (!q) return;
+              setQuestion("");
+              drive(lab.create(q, mode));
             }}
           >
             <textarea
@@ -514,6 +506,17 @@ export default function SqlAgent() {
               <Play size={14} /> 질문 실행
             </button>
           </form>
+          {busy && startedAt !== null ? (
+            <p className="lab-run-time" role="status">
+              <Timer size={13} /> 에이전트 수행 중 <Elapsed since={startedAt} label="에이전트 수행 경과 시간" />
+            </p>
+          ) : (
+            lastMs !== null && (
+              <p className="lab-run-time" aria-label="에이전트 수행 시간">
+                <Timer size={13} /> 에이전트 수행 시간 {seconds(lastMs)}
+              </p>
+            )
+          )}
           <div className="lab-examples">
             {EXAMPLES.map((q) => (
               <button key={q} className="outline" onClick={() => setQuestion(q)}>
