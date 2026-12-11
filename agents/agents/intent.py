@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import sqlglot
 from sqlglot import exp
 
-VERSION = "intent-2026-12-10.3"
+VERSION = "intent-2026-12-11.1"   # .1: 완료 조건을 CASE·FILTER로 건 결제 금액 합계도 매출 정의로 인정
 DATE_COLUMNS = {"ordered_at", "paid_at", "joined_at", "targeted_at", "session_date", "date", "start_date", "end_date"}
 DATE_SOURCES = {"ordered_at": {"v_orders"}, "paid_at": {"v_payments"}, "joined_at": {"v_customers"},
                 "targeted_at": {"v_campaign_targets"}, "session_date": {"v_app_sessions"},
@@ -356,6 +356,35 @@ def _amount_share(node, payment_alias):
             and _amount_sum(node.expression, payment_alias))
 
 
+def _completed_amount(node, order_alias, payment_alias):
+    """완료 조건을 집계식 안에 건 결제 금액 합계. WHERE o.status = 'completed'와 같은 매출이다.
+
+    SUM(CASE WHEN o.status = 'completed' THEN p.amount [ELSE 0 | ELSE NULL] END)
+    SUM(p.amount) FILTER (WHERE o.status = 'completed')
+    ELSE p.amount처럼 완료가 아닌 결제를 더하는 모양은 인정하지 않는다."""
+    def completed(cond):
+        while isinstance(cond, exp.Paren):
+            cond = cond.this
+        return isinstance(cond, exp.EQ) and any(
+            isinstance(col, exp.Column) and col.table.lower() == order_alias
+            and col.name.lower() == "status" and _literal(value) == "completed"
+            for col, value in ((cond.this, cond.expression), (cond.expression, cond.this)))
+
+    def amount(col):
+        return (isinstance(col, exp.Column) and col.table.lower() == payment_alias
+                and col.name.lower() == "amount")
+
+    if isinstance(node, exp.Filter) and isinstance(node.this, exp.Sum) and amount(node.this.this):
+        where = node.expression
+        return completed(where.this if isinstance(where, exp.Where) else where)
+    if isinstance(node, exp.Sum) and isinstance(node.this, exp.Case):
+        case = node.this
+        ifs, default = case.args.get("ifs") or [], case.args.get("default")
+        return (len(ifs) == 1 and completed(ifs[0].this) and amount(ifs[0].args.get("true"))
+                and (default is None or isinstance(default, exp.Null) or _literal(default) in ("0", "0.0")))
+    return False
+
+
 def _store_joined(select, predicates, sources, required_alias=None):
     if set(sources.values()) == {"v_stores"}:
         return True
@@ -447,6 +476,8 @@ def _revenue_order(select, predicates, sources, ratio=False):
                      for agg in projections)
         amount = amount or (ratio and any(_amount_share(agg, payment_alias) for agg in projections))
         if complete and amount:
+            return order_alias
+        if any(_completed_amount(agg, order_alias, payment_alias) for agg in projections):
             return order_alias
     return None
 

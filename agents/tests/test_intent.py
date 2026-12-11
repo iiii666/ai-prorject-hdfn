@@ -588,3 +588,27 @@ def test_share_is_checked_on_the_protected_sql():
     assert "COALESCE" in protected and protected != sql
     assert check_intent(q, protected)["status"] == "matched"
     assert reasons(check_intent(q, protect(sql.replace("'판교점'", "'압구정본점'")).sql)) == {"점포"}
+
+
+# 실제 에이전트가 쓴 모양(2026-12-11 SQL 에이전트 화면): 완료 조건을 WHERE가 아니라 집계식 안에 걸었다
+STORE_CASE = ("SELECT s.name AS store_name, COALESCE(SUM(CASE WHEN o.status = 'completed' THEN p.amount ELSE 0 END), 0) "
+              "AS sales_amount FROM lab.v_stores s LEFT JOIN lab.v_orders o ON o.store_id = s.id "
+              "LEFT JOIN lab.v_payments p ON p.order_id = o.id GROUP BY s.id, s.name ORDER BY s.name")
+
+
+def test_completed_condition_inside_the_sum_is_the_revenue_definition():
+    q = "점포별 매출 합계를 알려줘"
+    assert check_intent(q, STORE_CASE)["status"] == "matched"
+    # 실행 SQL은 고객 보호(HAVING)를 거친 모양이다
+    assert check_intent(q, protect(STORE_CASE).sql)["status"] == "matched"
+    no_else = STORE_CASE.replace(" ELSE 0 END", " END")
+    assert check_intent(q, no_else)["status"] == "matched"
+    filtered = STORE_CASE.replace("COALESCE(SUM(CASE WHEN o.status = 'completed' THEN p.amount ELSE 0 END), 0)",
+                                  "SUM(p.amount) FILTER (WHERE o.status = 'completed')")
+    assert check_intent(q, filtered)["status"] == "matched"
+    # 취소 주문 결제를 더하거나 완료가 아닌 조건이면 여전히 확인 필요다
+    assert "매출 정의" in reasons(check_intent(q, STORE_CASE.replace("ELSE 0 END", "ELSE p.amount END")))
+    assert "매출 정의" in reasons(check_intent(q, STORE_CASE.replace("'completed'", "'cancelled'")))
+    assert "매출 정의" in reasons(check_intent(q, STORE_CASE.replace("THEN p.amount", "THEN 1")))
+    # 기간이 있는 질문은 기간 조건을 그대로 요구한다
+    assert reasons(check_intent("2025년 3월 점포별 매출 합계를 알려줘", STORE_CASE)) == {"기간"}
