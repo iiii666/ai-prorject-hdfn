@@ -162,6 +162,7 @@
   display: grid;
   gap: 3px;
   text-align: left;
+  justify-content: start;
   justify-items: start;
   color: #3d5577;
   font-size: 12px;
@@ -189,6 +190,15 @@
   display: flex;
   gap: 10px;
   align-items: stretch;
+}
+.lab-run-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #4c688e;
+  font-variant-numeric: tabular-nums;
 }
 .lab-ask-form textarea,
 .lab-sql-card textarea {
